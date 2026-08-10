@@ -7,9 +7,11 @@ interface Props {
   clientCommand: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   selectedId: string | null;
   onRefresh: () => void;
+  /** 填满父容器(用于右侧面板 Tab);默认底部横条 */
+  fill?: boolean;
 }
 
-export function ComponentsPanel({ clientCommand, selectedId, onRefresh }: Props) {
+export function ComponentsPanel({ clientCommand, selectedId, onRefresh, fill }: Props) {
   const [comps, setComps] = useState<CompInfo[]>([]);
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
@@ -39,7 +41,11 @@ export function ComponentsPanel({ clientCommand, selectedId, onRefresh }: Props)
   };
 
   return (
-    <div style={{ borderTop: "1px solid var(--panel-border)", padding: "0 12px 8px", minHeight: 140 }}>
+    <div style={{
+      borderTop: fill ? "none" : "1px solid var(--panel-border)",
+      padding: "0 12px 8px",
+      ...(fill ? { flex: 1, minHeight: 0, overflowY: "auto" } : { minHeight: 140 }),
+    }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 0" }}>
         <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase" }}>组件</span>
         <button className="tool-btn" style={{ fontSize: 10, padding: "1px 8px" }}

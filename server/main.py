@@ -35,6 +35,24 @@ ROOT = Path(__file__).resolve().parents[1]
 # LF_STATE=canvas/state.json 或 canvas/state.figma.json
 DEFAULT_STATE = ROOT / "canvas" / "state.empty.json"
 
+
+def load_env(path: str | Path = ".env") -> None:
+    """解析 .env 到 os.environ。.env 优先于 shell 环境(防止残留旧 env 污染)。"""
+    p = Path(path)
+    if not p.is_absolute():
+        p = ROOT / p
+    if not p.exists():
+        return
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ[k.strip()] = v.strip()
+
+
+load_env(ROOT / ".env")
+
 app = FastAPI(title="local-framer", version="0.1.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
@@ -250,6 +268,110 @@ def _activity_hint(method: str, params: dict) -> list[str]:
     return ids
 
 
+def _build_openai_tools() -> list[dict]:
+    """PROTOCOL_TOOLS → OpenAI function-calling 格式。"""
+    tools = []
+    for t in PROTOCOL_TOOLS:
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["input_schema"],
+            },
+        })
+    return tools
+
+
+def _build_system_prompt(store: Store, snapshot_brief: dict) -> str:
+    """构建 system prompt: base prompt + 组件库 + 设计 tokens + 树 outline。"""
+    parts = [SYSTEM_PROMPT]
+
+    # 可用组件库
+    try:
+        from src.local_framer.components import list_components as _lc
+        comps = _lc()
+        if comps:
+            comp_lines = ["\n## AVAILABLE COMPONENTS"]
+            for c in comps:
+                comp_lines.append(f"- {c['id']}: {c.get('description', c['name'])}")
+            parts.append("\n".join(comp_lines))
+    except Exception:
+        pass
+
+    # 设计 tokens
+    tokens_path = ROOT / "design_tokens" / "tokens.json"
+    try:
+        if tokens_path.exists():
+            tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
+            tok_lines = ["\n## DESIGN TOKENS",
+                         "These are the project's design tokens. Use them as your starting palette and scale.",
+                         ""]
+            # Colors
+            c = tokens.get("colors", {})
+            if isinstance(c, dict):
+                dark = c.get("dark", {})
+                if dark:
+                    tok_lines.append("### Dark mode palette (active)")
+                    tok_lines.append(f"Background: {dark.get('background')}")
+                    tok_lines.append(f"Surface: {dark.get('surface')} / Surface alt: {dark.get('surfaceAlt')}")
+                    tok_lines.append(f"Text primary: {dark.get('textPrimary')} / secondary: {dark.get('textSecondary')} / muted: {dark.get('textMuted')}")
+                    tok_lines.append(f"Accent: {dark.get('accent')} / Accent hover: {dark.get('accentHover')}")
+                    tok_lines.append(f"Border: {dark.get('borderDefault')} / subtle: {dark.get('borderSubtle')}")
+                    if c.get("semantic"):
+                        tok_lines.append(f"Semantic: {json.dumps(c['semantic'])}")
+            elif isinstance(c, list):
+                tok_lines.append(f"Colors: {', '.join(c)}")
+            # Typography
+            t = tokens.get("typography", {})
+            if isinstance(t, dict) and t.get("scale"):
+                tok_lines.append(f"\n### Typography scale (font: {t.get('fontFamily', 'Inter')})")
+                for s in t["scale"]:
+                    tok_lines.append(
+                        f"- {s['name']}: {s['size']}px / weight {s['weight']} / "
+                        f"lineHeight {s['lineHeight']} / letterSpacing {s['letterSpacing']}")
+            elif isinstance(t, dict) and t.get("fontFamilies"):
+                tok_lines.append(f"\n### Typography")
+                tok_lines.append(f"Fonts: {', '.join(t.get('fontFamilies', []))}, "
+                                 f"weights {', '.join(str(w) for w in t.get('fontWeights', []))}, "
+                                 f"sizes {', '.join(str(s) for s in t.get('fontSizes', []))}")
+            # Spacing
+            sp = tokens.get("spacing", {})
+            if isinstance(sp, dict):
+                tok_lines.append(f"\n### Spacing")
+                if sp.get("scale"):
+                    tok_lines.append(f"Scale: {', '.join(str(s) for s in sp['scale'])}")
+                tok_lines.append(f"Section padding Y: {sp.get('sectionPaddingY')}px")
+                tok_lines.append(f"Content max-width: {sp.get('contentMaxWidth')}px, padding X: {sp.get('contentPaddingX')}px")
+            elif isinstance(sp, list):
+                tok_lines.append(f"Spacing scale: {', '.join(str(s) for s in sp)}")
+            # Radius
+            r = tokens.get("radius", [])
+            if r:
+                tok_lines.append(f"\n### Radius scale: {', '.join(str(x) for x in r)}")
+            # Shadows
+            sh = tokens.get("shadows", {})
+            if sh:
+                tok_lines.append(f"\n### Shadows")
+                for k, v in sh.items():
+                    tok_lines.append(f"- {k}: {v}")
+            # Component specs
+            comp = tokens.get("components", {})
+            if comp:
+                tok_lines.append(f"\n### Component specs")
+                btn = comp.get("button", {})
+                if btn:
+                    for variant, spec in btn.items():
+                        tok_lines.append(f"- button/{variant}: {json.dumps(spec)}")
+            parts.append("\n".join(tok_lines))
+    except Exception:
+        pass
+
+    # 画布树
+    parts.append("\n## CURRENT CANVAS\n" + json.dumps(snapshot_brief, ensure_ascii=False, default=str))
+    return "\n\n".join(parts)
+
+
 async def run_agent_turn(store: Store, ws: WebSocket, user_text: str) -> None:
     """一次 agent 对话轮:streaming 工具调用 → 执行 → 结果回传 → 直到收尾。"""
     try:
@@ -266,128 +388,222 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str) -> None:
 
 
 async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str) -> None:
-    try:
-        from anthropic import AsyncAnthropic
-    except ImportError:
-        await ws.send_text(json.dumps(
-            {"event": "agent.error", "text": "缺少 anthropic SDK (pip install -r requirements.txt)"},
-            ensure_ascii=False))
-        return
-
-    # 密钥/代理从环境读取:ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN (代理网关)
-    has_key = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    """Agent 对话轮 — 根据 LF_MODEL 选择 Anthropic 或 OpenAI 通道。"""
+    model = os.environ.get("LF_MODEL", "claude-opus-5")
+    has_key = bool(os.environ.get("LOCAL_FRAMER_API_KEY"))
     if not has_key:
         await ws.send_text(json.dumps(
             {"event": "agent.error",
-             "text": "缺少 ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN (代理环境)"},
+             "text": "缺少 LOCAL_FRAMER_API_KEY (见 README 配置 Agent 密钥)"},
             ensure_ascii=False))
         return
 
-    client = AsyncAnthropic()  # 自动读取 ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN
-    model = os.environ.get("LF_MODEL", "claude-sonnet-4-5")
+    if model.startswith("gpt-") or model.startswith("o"):  # OpenAI 格式模型 → OpenAI 通道
+        try:
+            from openai import AsyncOpenAI  # noqa: F811
+        except ImportError:
+            await ws.send_text(json.dumps(
+                {"event": "agent.error", "text": "缺少 openai SDK (pip install openai)"},
+                ensure_ascii=False))
+            return
+        await _run_agent_turn_openai(store, ws, user_text)
+    else:
+        try:
+            from anthropic import AsyncAnthropic  # noqa: F811
+        except ImportError:
+            await ws.send_text(json.dumps(
+                {"event": "agent.error", "text": "缺少 anthropic SDK (pip install -r requirements.txt)"},
+                ensure_ascii=False))
+            return
+        await _run_agent_turn_anthropic(store, ws, user_text)
+
+
+async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) -> None:
+    """OpenAI 通道 (gpt-5.6-sol) — function calling + streaming。"""
+    from openai import AsyncOpenAI
+
+    client = AsyncOpenAI(
+        api_key=os.environ.get("LOCAL_FRAMER_API_KEY"),
+        base_url=os.environ.get("LOCAL_FRAMER_BASE_URL") or None,
+    )
+    model = os.environ.get("LF_MODEL", "gpt-5.6-sol")
+    # 推理强度:low | medium | high | xhigh (Codex 端点支持 xhigh)
+    reasoning_effort = os.environ.get("LF_REASONING_EFFORT", "xhigh")
+    openai_tools = _build_openai_tools()
+
+    snapshot = store.snapshot()
+    snapshot_brief: dict = {"root": _tree_outline(snapshot["root"])}
+    system_prompt = _build_system_prompt(store, snapshot_brief)
+
+    messages: list[dict] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_text},
+    ]
+
+    def _refresh_snapshot() -> None:
+        nonlocal snapshot_brief, system_prompt
+        s = store.snapshot()
+        snapshot_brief = {"root": _tree_outline(s["root"])}
+        system_prompt = _build_system_prompt(store, snapshot_brief)
+        messages[0] = {"role": "system", "content": system_prompt}
+
+    max_turns = 25
+    for _turn in range(max_turns):
+        stream = await client.chat.completions.create(
+            model=model,
+            max_tokens=8192,
+            reasoning_effort=reasoning_effort,
+            messages=messages,
+            tools=openai_tools,
+            stream=True,
+        )
+
+        text_parts: list[str] = []
+        tool_calls: dict[int, dict] = {}
+        finish_reason: str | None = None
+
+        async for chunk in stream:
+            if not chunk.choices:
+                continue
+            if chunk.choices[0].finish_reason:
+                finish_reason = chunk.choices[0].finish_reason
+            delta = chunk.choices[0].delta
+            if delta is None:
+                continue
+            if delta.content:
+                text_parts.append(delta.content)
+                await ws.send_text(json.dumps(
+                    {"event": "agent.text", "text": delta.content}, ensure_ascii=False))
+            if getattr(delta, "reasoning_content", None):
+                await ws.send_text(json.dumps(
+                    {"event": "agent.thinking", "text": delta.reasoning_content}, ensure_ascii=False))
+            if delta.tool_calls:
+                for tc in delta.tool_calls:
+                    idx = tc.index
+                    if idx not in tool_calls:
+                        tool_calls[idx] = {"id": "", "name": "", "arguments": ""}
+                    if tc.id:
+                        tool_calls[idx]["id"] = tc.id
+                    if tc.function:
+                        if tc.function.name:
+                            tool_calls[idx]["name"] += tc.function.name
+                        if tc.function.arguments:
+                            tool_calls[idx]["arguments"] += tc.function.arguments
+
+        if tool_calls:
+            assistant_content = "".join(text_parts) or None
+            assistant_tool_calls: list[dict] = []
+            pending_answer: str | None = None
+
+            for idx in sorted(tool_calls.keys()):
+                tc = tool_calls[idx]
+                api_name = tc["name"]
+                method = API_TO_METHOD.get(api_name, api_name)
+                try:
+                    params = json.loads(tc["arguments"]) if tc["arguments"] else {}
+                except json.JSONDecodeError:
+                    params = {}
+
+                assistant_tool_calls.append({
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {"name": api_name, "arguments": tc["arguments"]},
+                })
+
+                # 广播 activity 事件
+                activity_hint = _activity_hint(method, params)
+                await ws.send_text(json.dumps(
+                    {"event": "agent.activity", "method": method, "nodeIds": activity_hint,
+                     "hint": _ACTIVITY_LABELS.get(method, method)}, ensure_ascii=False))
+                await asyncio.sleep(0.15)
+
+                try:
+                    result = execute(store, method, params)
+                    await _broadcast_snapshot_await(store)
+                    await ws.send_text(json.dumps(
+                        {"event": "agent.tool", "method": method, "params": params,
+                         "result": result}, ensure_ascii=False))
+
+                    # --- design.askUser ---
+                    if isinstance(result, dict) and result.get("action") == "askUser":
+                        await ws.send_text(json.dumps(
+                            {"event": "agent.askUser",
+                             "question": result.get("question", ""),
+                             "options": result.get("options", [])},
+                            ensure_ascii=False))
+                        while True:
+                            reply = json.loads(await ws.receive_text())
+                            if reply.get("type") == "answer":
+                                pending_answer = reply.get("text", "")
+                                break
+
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": _trim_tool_result(method, result),
+                    })
+                except CommandError as e:
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": f"命令失败: {e.message}",
+                    })
+
+            _refresh_snapshot()
+
+            assistant_msg: dict = {"role": "assistant", "content": assistant_content}
+            if assistant_tool_calls:
+                assistant_msg["tool_calls"] = assistant_tool_calls
+            messages.append(assistant_msg)
+
+            if pending_answer:
+                messages.append({"role": "user", "content": f"[用户回答] {pending_answer}"})
+            continue
+
+        # 无工具调用 → 收尾;若推理吞掉全部预算产生空输出则提示重试
+        final_text = "".join(text_parts)
+        if not final_text and not tool_calls:
+            if finish_reason == "length":
+                messages.append({"role": "user",
+                                 "content": "[上一轮推理耗尽输出预算,未产生任何结果。请直接调用工具或给出简洁结论,不要再长篇思考。]"})
+            else:
+                messages.append({"role": "user",
+                                 "content": "[你上一轮未输出任何内容,请直接回复或调用工具。]"})
+            continue  # 空输出重试,由 max_turns 兜底
+        messages.append({"role": "assistant", "content": final_text})
+        await ws.send_text(json.dumps(
+            {"event": "agent.done", "text": final_text, "version": store.version},
+            ensure_ascii=False))
+        return
+
+    await ws.send_text(json.dumps(
+        {"event": "agent.done", "text": "已达最大生成轮数,请缩小改动范围。",
+         "version": store.version}, ensure_ascii=False))
+
+
+async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str) -> None:
+    """Anthropic 通道 (claude-opus-4-8 / claude-opus-5)。"""
+    from anthropic import AsyncAnthropic
+
+    client = AsyncAnthropic(
+        api_key=os.environ.get("LOCAL_FRAMER_API_KEY"),
+        base_url=os.environ.get("LOCAL_FRAMER_BASE_URL") or None,
+    )
+    model = os.environ.get("LF_MODEL", "claude-opus-5")
     messages: list[dict] = [
         {"role": "user", "content": user_text},
     ]
 
     # 无状态代理:每次先把当前画布发给模型,让它有上下文
     snapshot = store.snapshot()
-    snapshot_brief = {"root": _tree_outline(snapshot["root"])}
+    snapshot_brief: dict = {"root": _tree_outline(snapshot["root"])}
+    system_context = _build_system_prompt(store, snapshot_brief)
 
-    def _build_system_context(s: Store, brief: dict) -> str:
-        """构建 system prompt: base prompt + 组件库 + 设计 tokens + 树 outline。"""
-        parts = [SYSTEM_PROMPT]
-
-        # 可用组件库
-        try:
-            from src.local_framer.components import list_components as _lc
-            comps = _lc()
-            if comps:
-                comp_lines = ["\n## AVAILABLE COMPONENTS"]
-                for c in comps:
-                    comp_lines.append(f"- {c['id']}: {c.get('description', c['name'])}")
-                parts.append("\n".join(comp_lines))
-        except Exception:
-            pass
-
-        # 设计 tokens
-        tokens_path = ROOT / "design_tokens" / "tokens.json"
-        try:
-            if tokens_path.exists():
-                tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
-                tok_lines = ["\n## DESIGN TOKENS",
-                             "These are the project's design tokens. Use them as your starting palette and scale.",
-                             ""]
-                # Colors
-                c = tokens.get("colors", {})
-                if isinstance(c, dict):
-                    dark = c.get("dark", {})
-                    if dark:
-                        tok_lines.append("### Dark mode palette (active)")
-                        tok_lines.append(f"Background: {dark.get('background')}")
-                        tok_lines.append(f"Surface: {dark.get('surface')} / Surface alt: {dark.get('surfaceAlt')}")
-                        tok_lines.append(f"Text primary: {dark.get('textPrimary')} / secondary: {dark.get('textSecondary')} / muted: {dark.get('textMuted')}")
-                        tok_lines.append(f"Accent: {dark.get('accent')} / Accent hover: {dark.get('accentHover')}")
-                        tok_lines.append(f"Border: {dark.get('borderDefault')} / subtle: {dark.get('borderSubtle')}")
-                        if c.get("semantic"):
-                            tok_lines.append(f"Semantic: {json.dumps(c['semantic'])}")
-                elif isinstance(c, list):
-                    tok_lines.append(f"Colors: {', '.join(c)}")
-                # Typography
-                t = tokens.get("typography", {})
-                if isinstance(t, dict) and t.get("scale"):
-                    tok_lines.append(f"\n### Typography scale (font: {t.get('fontFamily', 'Inter')})")
-                    for s in t["scale"]:
-                        tok_lines.append(
-                            f"- {s['name']}: {s['size']}px / weight {s['weight']} / "
-                            f"lineHeight {s['lineHeight']} / letterSpacing {s['letterSpacing']}")
-                elif isinstance(t, dict) and t.get("fontFamilies"):
-                    tok_lines.append(f"\n### Typography")
-                    tok_lines.append(f"Fonts: {', '.join(t.get('fontFamilies', []))}, "
-                                     f"weights {', '.join(str(w) for w in t.get('fontWeights', []))}, "
-                                     f"sizes {', '.join(str(s) for s in t.get('fontSizes', []))}")
-                # Spacing
-                sp = tokens.get("spacing", {})
-                if isinstance(sp, dict):
-                    tok_lines.append(f"\n### Spacing")
-                    if sp.get("scale"):
-                        tok_lines.append(f"Scale: {', '.join(str(s) for s in sp['scale'])}")
-                    tok_lines.append(f"Section padding Y: {sp.get('sectionPaddingY')}px")
-                    tok_lines.append(f"Content max-width: {sp.get('contentMaxWidth')}px, padding X: {sp.get('contentPaddingX')}px")
-                elif isinstance(sp, list):
-                    tok_lines.append(f"Spacing scale: {', '.join(str(s) for s in sp)}")
-                # Radius
-                r = tokens.get("radius", [])
-                if r:
-                    tok_lines.append(f"\n### Radius scale: {', '.join(str(x) for x in r)}")
-                # Shadows
-                sh = tokens.get("shadows", {})
-                if sh:
-                    tok_lines.append(f"\n### Shadows")
-                    for k, v in sh.items():
-                        tok_lines.append(f"- {k}: {v}")
-                # Component specs
-                comp = tokens.get("components", {})
-                if comp:
-                    tok_lines.append(f"\n### Component specs")
-                    btn = comp.get("button", {})
-                    if btn:
-                        for variant, spec in btn.items():
-                            tok_lines.append(f"- button/{variant}: {json.dumps(spec)}")
-                parts.append("\n".join(tok_lines))
-        except Exception:
-            pass
-
-        # 画布树
-        parts.append("\n## CURRENT CANVAS\n" + json.dumps(brief, ensure_ascii=False, default=str))
-        return "\n\n".join(parts)
-
-    system_context = _build_system_context(store, snapshot_brief)
-
-    def _refresh_snapshot():
+    def _refresh_snapshot() -> None:
         nonlocal snapshot_brief, system_context
         s = store.snapshot()
         snapshot_brief = {"root": _tree_outline(s["root"])}
-        system_context = _build_system_context(store, snapshot_brief)
+        system_context = _build_system_prompt(store, snapshot_brief)
 
     max_turns = 25
     for _turn in range(max_turns):

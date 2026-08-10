@@ -63,6 +63,51 @@ body {
   min-height: 0;
 }
 
+/* ---------------- 右侧面板 (Framer 风格 Tab) ---------------- */
+.right-panel {
+  width: 300px;
+  background: var(--panel);
+  border-left: 1px solid var(--panel-border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex-shrink: 0;
+  user-select: none;
+}
+.tabbar {
+  display: flex;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--panel-border);
+}
+.tabbar .tab {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 9px 4px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  letter-spacing: 0.03em;
+  font-family: inherit;
+}
+.tabbar .tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); }
+.tabbar .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.tabbar .tab .dot {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--accent); flex-shrink: 0;
+}
+.tab-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tab-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 隐藏非激活 Tab,但保持挂载以保留状态 */
+.tab-pane:not(.on) { display: none; }
+
 /* ---------------- 面板 ---------------- */
 .panel {
   background: var(--panel);
@@ -73,6 +118,8 @@ body {
   user-select: none;
 }
 .panel.right { border-right: none; border-left: 1px solid var(--panel-border); width: 260px; }
+/* Inspector 放进右侧 Tab 时:取消独立宽度/左边框,填满 Tab 高度并内部滚动 */
+.panel.right.in-tab { width: auto; border-left: none; flex: 1; min-height: 0; }
 .panel h3 {
   font-size: 11px; font-weight: 600; color: var(--text-dim);
   text-transform: uppercase; letter-spacing: 0.05em;

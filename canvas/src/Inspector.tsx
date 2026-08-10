@@ -46,7 +46,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
   const p = (k: string) => `layout.padding.${k}` as const;
 
   return (
-    <div className="panel right">
+    <div className="panel right in-tab">
       <h3>属性</h3>
 
       <div className="prop-section">

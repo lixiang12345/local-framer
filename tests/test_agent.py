@@ -87,7 +87,7 @@ def _patch(streams):
 def test_agent_loop_executes_tools_and_finishes(store, monkeypatch):
     from server.main import _run_agent_turn_inner
 
-    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-fake-key")
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
     streams = [
         [  # 第一轮: design plan text + node.create 工具调用
             ev_text("Plan: create a single button with dark fill."),

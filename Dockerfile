@@ -2,7 +2,7 @@
 # FastAPI backend + Vite/React frontend, single Docker image
 #
 # docker build -t local-framer .
-# docker run -p 8177:8177 -e ANTHROPIC_AUTH_TOKEN=... -e ANTHROPIC_BASE_URL=... local-framer
+# docker run -p 8177:8177 -e LOCAL_FRAMER_API_KEY=... -e LOCAL_FRAMER_BASE_URL=... local-framer
 
 # --- frontend build ---
 FROM node:20-slim AS frontend
@@ -34,7 +34,8 @@ COPY schema/ schema/
 
 # 默认空画布;加载 demo 用 LF_STATE=/app/canvas/state.json
 ENV LF_STATE=/app/canvas/state.empty.json
-ENV LF_MODEL=claude-sonnet-4-5
+ENV LF_MODEL=gpt-5.6-sol
+ENV LF_REASONING_EFFORT=xhigh
 
 EXPOSE 8177
 CMD ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8177"]

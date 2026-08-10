@@ -22,14 +22,15 @@
 
 ```bash
 docker build -t local-framer .
-docker run -p 8178:8177 -e ANTHROPIC_AUTH_TOKEN=... -e ANTHROPIC_BASE_URL=... local-framer
+docker run -p 8178:8177 -e LOCAL_FRAMER_API_KEY=... -e LOCAL_FRAMER_BASE_URL=... local-framer
 ```
 
 打开 http://localhost:8178。
 
-- `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN` — Agent 用的 Claude API 密钥(代理网关用后者)
-- `ANTHROPIC_BASE_URL` — 可选,自定义 API 端点
-- `LF_MODEL` — 模型名,默认 `claude-sonnet-4-5`
+- `LOCAL_FRAMER_API_KEY` — Agent 用的 API 密钥(必填)
+- `LOCAL_FRAMER_BASE_URL` — 可选,自定义 API 端点(代理网关,如 `https://api.krill-ai.net/codex/v1`)
+- `LF_MODEL` — 模型名,默认 `gpt-5.6-sol`。`gpt-*`/`o*` 走 OpenAI 格式通道(`/chat/completions`),其余走 Anthropic 通道(`/messages`)
+- `LF_REASONING_EFFORT` — 推理强度 `low|medium|high|xhigh`(OpenAI 通道,默认 `xhigh`)
 - `LF_STATE` — 初始画布文件,默认空画布(`/app/canvas/state.empty.json`);加载 demo 用 `/app/canvas/state.json`
 
 ### 本地开发

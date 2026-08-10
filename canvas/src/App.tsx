@@ -8,6 +8,7 @@ import { Layers } from "./Layers";
 import { Inspector } from "./Inspector";
 import { AgentPanel } from "./AgentPanel";
 import { ComponentsPanel } from "./ComponentsPanel";
+import { RightPanel } from "./RightPanel";
 import { getPlugins } from "./plugins";
 
 const WS_URL = (() => {
@@ -27,10 +28,10 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // M5: 断点 / 组件面板开关
+  // M5: 断点 / 右侧面板 Tab
   const [breakpoints, setBreakpoints] = useState<Breakpoint[]>([]);
   const [activeBp, setActiveBp] = useState("desktop");
-  const [showComponents, setShowComponents] = useState(false);
+  const [activeTab, setActiveTab] = useState("chat");
   const [activityNodeIds, setActivityNodeIds] = useState<string[]>([]);
 
   const treeRef = useRef<LFNode | null>(null);
@@ -240,11 +241,6 @@ export function App() {
             ))}
           </span>
         )}
-        <button className="tool-btn" style={{ fontSize: 11, marginLeft: 8 }}
-          onClick={() => setShowComponents((v) => !v)}
-          title="组件库面板">
-          ◈
-        </button>
         <div className="spacer" />
         <div className="conn">
           <span className={"dot " + (connected ? "on" : "off")} />
@@ -258,41 +254,66 @@ export function App() {
       <div className="main">
         {tree && <Layers root={tree} selectedId={selectedId} onSelect={(id) => setSelectedId(id)} />}
 
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-          <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
-            {tree && (
-              <Viewport
-                root={tree}
-                selectedId={selectedId}
-                hoveredId={hoveredId}
-                activityNodeIds={activityNodeIds}
-                viewRef={viewRef}
-                onSelect={selectNode}
-                onHover={setHoveredId}
-                onNodeDragStart={onNodeDragStart}
-                onNodeDragMove={onNodeDragMove}
-                onNodeDragCommit={onNodeDragCommit}
-                onBackgroundClick={onBackgroundClick}
-              />
-            )}
-            {selectedNode && (
-              <Inspector
-                node={selectedNode}
-                onUpdate={updateNode}
-                onVariantSet={handleVariantSet}
-                onVariantDefine={handleVariantDefine}
-                onAnimate={handleAnimate}
-                onAnimateRemove={handleAnimateRemove}
-              />
-            )}
-          </div>
-          <AgentPanel onRefresh={() => clientRef.current?.getTree().then((d) => { setTree(d.root); setVersion(d.version); })}
-            onActivity={handleActivity} />
-          {showComponents && (
-            <ComponentsPanel clientCommand={compCmd} selectedId={selectedId}
-              onRefresh={() => clientRef.current?.getTree().then((d) => { setTree(d.root); setVersion(d.version); })} />
+        {/* 中央画布 — 占满剩余高度 */}
+        <div style={{ flex: 1, display: "flex", minWidth: 0 }}>
+          {tree && (
+            <Viewport
+              root={tree}
+              selectedId={selectedId}
+              hoveredId={hoveredId}
+              activityNodeIds={activityNodeIds}
+              viewRef={viewRef}
+              onSelect={selectNode}
+              onHover={setHoveredId}
+              onNodeDragStart={onNodeDragStart}
+              onNodeDragMove={onNodeDragMove}
+              onNodeDragCommit={onNodeDragCommit}
+              onBackgroundClick={onBackgroundClick}
+            />
           )}
         </div>
+
+        {/* 右侧面板 — 对话 / 样式 / 组件 可切换 Tab */}
+        <RightPanel
+          active={activeTab}
+          onTabChange={setActiveTab}
+          tabs={[
+            {
+              id: "chat", label: "对话", icon: "💬",
+              panel: (
+                <AgentPanel fill
+                  onRefresh={() => clientRef.current?.getTree().then((d) => { setTree(d.root); setVersion(d.version); })}
+                  onActivity={handleActivity}
+                />
+              ),
+            },
+            {
+              id: "style", label: "样式", icon: "🎨",
+              dot: !!selectedNode && activeTab !== "style",
+              panel: selectedNode ? (
+                <Inspector
+                  node={selectedNode}
+                  onUpdate={updateNode}
+                  onVariantSet={handleVariantSet}
+                  onVariantDefine={handleVariantDefine}
+                  onAnimate={handleAnimate}
+                  onAnimateRemove={handleAnimateRemove}
+                />
+              ) : (
+                <div className="empty-hint">
+                  未选中节点。<br />点击画布中的节点即可编辑样式。
+                </div>
+              ),
+            },
+            {
+              id: "components", label: "组件", icon: "◈",
+              panel: (
+                <ComponentsPanel fill clientCommand={compCmd} selectedId={selectedId}
+                  onRefresh={() => clientRef.current?.getTree().then((d) => { setTree(d.root); setVersion(d.version); })} />
+              ),
+            },
+          ]}
+        />
       </div>
 
       {loading && (

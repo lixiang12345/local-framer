@@ -19,9 +19,11 @@ const SUGGESTIONS = [
   "撤销最后一步操作",
 ];
 
-export function AgentPanel({ onRefresh, onActivity }: {
+export function AgentPanel({ onRefresh, onActivity, fill }: {
   onRefresh: () => void;
   onActivity: (nodeIds: string[], active: boolean) => void;
+  /** 填满父容器(用于右侧面板 Tab);默认底部固定高度条 */
+  fill?: boolean;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([
     { kind: "agent", text: "我是设计 agent,能直接在你的画布上创建和修改设计。描述你要的页面,或者直接说「改哪里、改成什么样」。" },
@@ -58,7 +60,7 @@ export function AgentPanel({ onRefresh, onActivity }: {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "prompt", text: t }));
     } else {
-      setMsgs((p) => [...p, { kind: "error", text: "agent 通道未连接 (需要后端 + ANTHROPIC_API_KEY)" }]);
+      setMsgs((p) => [...p, { kind: "error", text: "agent 通道未连接 (需要后端 + LOCAL_FRAMER_API_KEY)" }]);
       setBusy(false);
     }
     setInput("");
@@ -129,7 +131,11 @@ export function AgentPanel({ onRefresh, onActivity }: {
   const activePlugin = activePluginId ? plugins.find(p => p.id === activePluginId) : null;
 
   return (
-    <div style={{ borderTop: "1px solid var(--panel-border)", display: "flex", flexDirection: "column", flexShrink: 0 }}>
+    <div style={{
+      borderTop: fill ? "none" : "1px solid var(--panel-border)",
+      display: "flex", flexDirection: "column", flexShrink: 0,
+      ...(fill ? { flex: 1, minHeight: 0 } : {}),
+    }}>
       {/* Activity indicator bar — shows what agent is currently doing */}
       {busy && (
         <div style={{
@@ -162,7 +168,7 @@ export function AgentPanel({ onRefresh, onActivity }: {
         </div>
       )}
 
-      <div style={{ height: 200, display: "flex", flexDirection: "column" }}>
+      <div style={fill ? { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" } : { height: 200, display: "flex", flexDirection: "column" }}>
         <div style={{ padding: "8px 12px 0", fontSize: 11, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.05em", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span>Design Agent</span>
