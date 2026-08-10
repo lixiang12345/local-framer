@@ -30,6 +30,7 @@ COPY scripts/ scripts/
 COPY sources/ sources/
 COPY tests/ tests/
 COPY canvas/state.empty.json canvas/state.empty.json
+COPY canvas/state.json canvas/state.json
 COPY schema/ schema/
 
 # 默认空画布;加载 demo 用 LF_STATE=/app/canvas/state.json

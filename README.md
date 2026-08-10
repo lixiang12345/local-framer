@@ -107,7 +107,7 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 - **静态 HTML 导出** — 把当前页面渲染捕获为自包含静态 HTML 文件 (内联计算样式, 无 JS 依赖)
 - **参考图多模态** — 面板可附参考图 (自动降采样 ≤1536px), OpenAI/Anthropic 双通道图像输入
 - **变体动画过渡** — 切换 variant 时节点平滑过渡 (位置/尺寸/颜色 320ms)
-- **MCP server** — `python -m src.local_framer.mcp_server` 把画布暴露为 12 个 MCP 工具 (stdio), 与 Web 端同一协议
+- **MCP server** — `python -m src.local_framer.mcp_server` 把画布暴露为 35 个 MCP 工具 (stdio), 与 Web 端同一协议
 - **CMS 真实运行时** — `/cms/collections` `/cms/{id}` `/cms/{id}` (POST) `/cms/{id}/{item}` (DELETE) HTTP API, 与画布共享 Store, 外部客户端可实时读写集合与条目
 - **表单与 Overlay** — 原生表单输入、提交实例、Fixed/Relative Overlay、遮罩关闭与滚动锁定
 - **CMS** — Collection / Variable / Item 数据契约、模板重复、RichText 与图片变量绑定
@@ -116,6 +116,38 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 - **设计令牌** — 全局颜色 / 字体 / 间距 / 圆角 / 阴影,一键主题化
 - **质量闭环** — 持久化 DesignBrief + 确定性审计(对比度、溢出、断点、媒体、ID、字体尺度) + 浏览器真实 DOM 布局反馈
 - **性能** — 变更 ID 级增量同步与结构共享、批量命令单次 clone/单次版本/单次撤销,rAF 拖拽与平移,拖拽时世界坐标缓存,浏览器原生 `content-visibility`,图片延迟解码
+
+### MCP server(本地画布作为 MCP 工具)
+
+```bash
+# 以 stdio 启动 (画布状态与 Web 端共享, 由 LF_STATE 指定)
+LF_STATE=canvas/state.empty.json .venv/bin/python -m src.local_framer.mcp_server
+```
+
+暴露 **35 个工具**, 全部经 `protocol.execute` 走与 Web 端相同的单一契约 — 读取/写入/审计/组件化/多页面/变体/CMS 一应俱全:
+
+| 类别 | 工具 |
+| --- | --- |
+| 读取 | `canvas_get_tree`, `canvas_get_node`, `canvas_styles`, `selection_get`, `breakpoint_list`, `page_list`, `component_list`, `variant_list`, `design_brief_get`, `cms_collection_list` |
+| 写入 | `node_create`, `node_update`, `node_delete`, `node_clone`, `node_reorder`, `canvas_apply_ops` (原子批量), `selection_set`, `breakpoint_set`, `page_create`, `page_rename`, `page_remove`, `variant_define`, `variant_set`, `design_brief_set`, `cms_item_upsert`, `cms_collection_upsert` |
+| 质量 | `canvas_audit` (确定性审计) |
+| 组件化 | `component_auto_propose` (相似块扫描), `component_create`, `component_insert` (slots/tokens) |
+| 动效 | `design_animate`, `design_interaction` |
+| 回滚 | `history_rollback_turn` (消息级回滚), `history_undo`, `history_redo` |
+
+在 Claude Desktop / Cursor 等 MCP 客户端中注册:
+
+```json
+{
+  "mcpServers": {
+    "local-framer": {
+      "command": "/absolute/path/.venv/bin/python",
+      "args": ["-m", "src.local_framer.mcp_server"],
+      "env": {"LF_STATE": "/absolute/path/canvas/state.empty.json"}
+    }
+  }
+}
+```
 
 ## 项目结构
 

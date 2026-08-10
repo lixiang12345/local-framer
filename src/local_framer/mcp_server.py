@@ -114,5 +114,153 @@ async def _main() -> None:
     await server.run_stdio_async()
 
 
+# ---------------- 补充: 覆盖 P1–P3 工作流能力, 与 Web 端同一协议 ----------------
+
+@_reg("node_delete", "删除节点及其子树")
+def node_delete(nodeId: str) -> dict[str, Any]:
+    return _command("node.delete", {"nodeId": nodeId})
+
+
+@_reg("node_clone", "复制节点 (可指定新父节点)")
+def node_clone(nodeId: str, parentId: str | None = None) -> dict[str, Any]:
+    return _command("node.clone", {"nodeId": nodeId, "parentId": parentId})
+
+
+@_reg("node_reorder", "调整节点在父容器中的顺序 (front/back/delta/index)")
+def node_reorder(nodeId: str, action: str | None = None,
+                 index: int | None = None, delta: int | None = None) -> dict[str, Any]:
+    return _command("node.reorder", {
+        "nodeId": nodeId, "action": action, "index": index, "delta": delta,
+    })
+
+
+@_reg("page_list", "列出所有页面 (root 顶层子树)")
+def page_list() -> dict[str, Any]:
+    return _command("page.list")
+
+
+@_reg("page_create", "新建页面 (空顶层 Frame)")
+def page_create(name: str | None = None, pageId: str | None = None) -> dict[str, Any]:
+    return _command("page.create", {"name": name, "pageId": pageId})
+
+
+@_reg("page_rename", "重命名页面")
+def page_rename(pageId: str, name: str) -> dict[str, Any]:
+    return _command("page.rename", {"pageId": pageId, "name": name})
+
+
+@_reg("page_remove", "删除页面 (至少保留一个)")
+def page_remove(pageId: str) -> dict[str, Any]:
+    return _command("page.remove", {"pageId": pageId})
+
+
+@_reg("history_rollback_turn", "消息级回滚: 撤销本轮 agent 的全部修改")
+def history_rollback_turn() -> dict[str, Any]:
+    return _command("history.rollback_turn")
+
+
+@_reg("history_undo", "撤销上一步")
+def history_undo() -> dict[str, Any]:
+    return _command("history.undo")
+
+
+@_reg("history_redo", "重做")
+def history_redo() -> dict[str, Any]:
+    return _command("history.redo")
+
+
+@_reg("breakpoint_list", "列出响应式断点")
+def breakpoint_list() -> dict[str, Any]:
+    return _command("breakpoint.list")
+
+
+@_reg("breakpoint_set", "切换当前断点 (desktop/tablet/mobile)")
+def breakpoint_set(breakpointId: str) -> dict[str, Any]:
+    return _command("breakpoint.set", {"breakpointId": breakpointId})
+
+
+@_reg("variant_list", "列出节点的变体与当前选中")
+def variant_list(nodeId: str) -> dict[str, Any]:
+    return _command("variant.list", {"nodeId": nodeId})
+
+
+@_reg("variant_set", "切换节点变体")
+def variant_set(nodeId: str, variantId: str) -> dict[str, Any]:
+    return _command("variant.set", {"nodeId": nodeId, "variantId": variantId})
+
+
+@_reg("variant_define", "声明新变体 (含点路径属性覆盖)")
+def variant_define(nodeId: str, variantId: str, name: str | None = None,
+                   overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _command("variant.define", {
+        "nodeId": nodeId, "variantId": variantId, "name": name,
+        "overrides": overrides or {},
+    })
+
+
+@_reg("selection_get", "读取画布选区")
+def selection_get() -> dict[str, Any]:
+    return _command("selection.get")
+
+
+@_reg("selection_set", "设置画布选区")
+def selection_set(nodeIds: list[str]) -> dict[str, Any]:
+    return _command("selection.set", {"nodeIds": nodeIds})
+
+
+@_reg("design_animate", "给节点添加入场动画")
+def design_animate(nodeId: str, type: str = "fade", duration: float = 0.3,
+                   delay: float = 0.0, easing: str | None = None,
+                   loop: bool | None = None, scrollTrigger: bool | None = None,
+                   scrollOffset: float | None = None) -> dict[str, Any]:
+    return _command("design.animate", {
+        "nodeId": nodeId, "type": type, "duration": duration, "delay": delay,
+        "easing": easing, "loop": loop, "scrollTrigger": scrollTrigger,
+        "scrollOffset": scrollOffset,
+    })
+
+
+@_reg("design_interaction", "给节点添加 hover/tap 交互效果")
+def design_interaction(nodeId: str, type: str, value: float,
+                       duration: float | None = None, easing: str | None = None) -> dict[str, Any]:
+    return _command("design.interaction", {
+        "nodeId": nodeId, "type": type, "value": value,
+        "duration": duration, "easing": easing,
+    })
+
+
+@_reg("component_auto_propose", "扫描结构相似的兄弟节点组, 建议提升为组件")
+def component_auto_propose(minMembers: int = 2) -> dict[str, Any]:
+    return _command("component.auto_propose", {"minMembers": minMembers})
+
+
+@_reg("component_create", "把画布上的节点提升为可复用组件")
+def component_create(nodeId: str, componentId: str | None = None,
+                     meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _command("component.create", {
+        "nodeId": nodeId, "componentId": componentId, "meta": meta,
+    })
+
+
+@_reg("component_insert", "从组件库插入可参数化结构 recipe (slots/tokens/evidenceSource)")
+def component_insert(componentId: str, parentId: str | None = None,
+                     props: dict[str, Any] | None = None,
+                     slots: dict[str, Any] | None = None,
+                     tokens: dict[str, Any] | None = None,
+                     evidenceSource: str | None = None) -> dict[str, Any]:
+    return _command("component.insert", {
+        "componentId": componentId, "parentId": parentId, "props": props,
+        "slots": slots, "tokens": tokens, "evidenceSource": evidenceSource,
+    })
+
+
+@_reg("cms_collection_upsert", "创建或更新 CMS collection 与变量契约")
+def cms_collection_upsert(name: str, variables: list[dict[str, Any]],
+                          collectionId: str | None = None) -> dict[str, Any]:
+    return _command("cms.collection.upsert", {
+        "name": name, "variables": variables, "collectionId": collectionId,
+    })
+
+
 if __name__ == "__main__":
     asyncio.run(_main())

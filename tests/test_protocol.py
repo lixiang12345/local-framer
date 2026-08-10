@@ -1085,4 +1085,9 @@ def test_mcp_server_registers_expected_tools():
     assert "canvas_apply_ops" in names
     assert "canvas_audit" in names
     assert "cms_item_upsert" in names
-    assert len(names) >= 10
+    assert "page_create" in names
+    assert "page_list" in names
+    assert "history_rollback_turn" in names
+    assert "variant_set" in names
+    assert "component_auto_propose" in names
+    assert len(names) >= 30

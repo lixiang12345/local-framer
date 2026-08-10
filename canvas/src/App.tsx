@@ -54,6 +54,28 @@ export function App() {
   useEffect(() => { treeRef.current = tree; }, [tree]);
   useEffect(() => { selectedIdsRef.current = selectedIds; }, [selectedIds]);
 
+  // ⑯ CMS 真实运行时: 挂载时拉取 /cms/collections, 把树内没有的集合 (外部客户端
+  // 经 HTTP API 新建的) 合并进来, 同 id 以树内为准 (画布绑定树内数据)。
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/cms/collections")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { collections?: CMSCollection[] } | null) => {
+        if (cancelled) return;
+        const external = (payload?.collections ?? []).filter(
+          (c) => c && typeof c.id === "string",
+        );
+        if (!external.length) return;
+        setCollections((prev) => {
+          const known = new Set(prev.map((c) => c.id));
+          const fresh = external.filter((c) => !known.has(c.id));
+          return fresh.length ? [...prev, ...fresh] : prev;
+        });
+      })
+      .catch(() => {/* dev 模式下后端未就绪时忽略 */});
+    return () => { cancelled = true; };
+  }, []);
+
   const applySnapshot = useCallback((snapshot: TreeSnapshot) => {
     treeRef.current = snapshot.root;
     versionRef.current = snapshot.version;
