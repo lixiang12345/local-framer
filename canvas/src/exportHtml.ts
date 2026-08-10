@@ -2,6 +2,11 @@
 // 思路: 克隆已渲染的 DOM 子树, 用 getComputedStyle 把关键样式内联到每个元素,
 // 产出无 JS 依赖、可离线打开的单个 HTML 文件 (真实渲染保真)。
 
+/** 把 CSS 属性名转为连字符形式: getPropertyValue 只接受该形式。 */
+export function kebabCase(p: string): string {
+  return p.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+}
+
 const STYLE_PROPS = [
   "display", "position", "left", "top", "right", "bottom", "inset",
   "width", "height", "minWidth", "minHeight", "maxWidth", "maxHeight",
@@ -25,7 +30,7 @@ const STYLE_PROPS = [
 function inlineStyles(el: HTMLElement): void {
   const cs = window.getComputedStyle(el);
   const decl = STYLE_PROPS
-    .map((p) => `${p}:${cs.getPropertyValue(p)}`)
+    .map((p) => `${kebabCase(p)}:${cs.getPropertyValue(kebabCase(p))}`)
     .filter((d) => d.endsWith(":") === false)
     .join(";");
   el.setAttribute("style", decl);
@@ -68,7 +73,27 @@ export function exportPageHtml(host: HTMLElement, pageName: string): void {
   const source = host.firstElementChild as HTMLElement | null;
   if (!source) return;
   const clone = source.cloneNode(true) as HTMLElement;
-  inlineStyles(clone);
+
+  // 视口平移/缩放 (translate+scale) 是编辑器叠加态, 不能进入导出产物。
+  // 画布 content 容器是导出的直接子元素, 清掉它的 transform 即回到原点 + 1:1。
+  const contentRoot = clone.firstElementChild as HTMLElement | null;
+  const contentTransform = contentRoot ? contentRoot.style.transform || "" : "";
+  if (contentTransform.includes("translate") && contentTransform.includes("scale")) {
+    contentRoot!.style.transform = "none";
+  }
+
+  // getComputedStyle 对未挂载元素返回空值 → 先把克隆挂进屏幕外探针容器,
+  // 计算完样式 (递归内联) 再摘下。aria-hidden 避免干扰可访问性。
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText = "position:fixed;left:-100000px;top:0;pointer-events:none;";
+  probe.appendChild(clone);
+  document.body.appendChild(probe);
+  try {
+    inlineStyles(clone);
+  } finally {
+    probe.remove();
+  }
   const fonts = collectFonts(clone);
   const fontLinks = fonts.length
     ? `<link rel="preconnect" href="https://fonts.googleapis.com">
