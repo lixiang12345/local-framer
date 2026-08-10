@@ -28,6 +28,8 @@ from .models import (
     Layout,
     Node,
     NodeTree,
+    Padding,
+    Rect,
     Style,
     TextStyle,
     Variant,
@@ -598,6 +600,73 @@ def _remove_recursive(node: Node, node_id: str) -> bool:
         if _remove_recursive(c, node_id):
             return True
     return False
+
+
+@_register("page.list")
+def _page_list(store: Store, params: dict) -> dict:
+    """多页面路由: 列出所有页面 (root 顶层子树)。"""
+    pages = [
+        {"id": child.id, "name": child.name, "type": child.type}
+        for child in store.tree.root.children
+    ]
+    return {"pages": pages}
+
+
+@_register("page.create")
+def _page_create(store: Store, params: dict) -> dict:
+    """新建页面: 在 root 下追加一个空的顶层 Frame。"""
+    name = str(params.get("name") or "").strip() or f"Page {len(store.tree.root.children) + 1}"
+    page_id = params.get("pageId") or _new_id("page")
+
+    def mutate(tree: NodeTree):
+        tree.root.children.append(Node(
+            id=page_id,
+            name=name,
+            type="Frame",
+            frame=Rect(width=1440, height=900),
+            layout=Layout(direction="vertical", gap=0, padding=Padding(top=0, right=0, bottom=0, left=0)),
+            style=Style(fills=[], text=TextStyle()),
+            children=[],
+        ))
+
+    store.apply(mutate)
+    return {"page": {"id": page_id, "name": name}, "version": store.version}
+
+
+@_register("page.rename")
+def _page_rename(store: Store, params: dict) -> dict:
+    """重命名页面。"""
+    page_id = params["pageId"]
+    name = str(params.get("name") or "").strip()
+    if not name:
+        raise CommandError(-32602, "name 不能为空")
+    child = next((c for c in store.tree.root.children if c.id == page_id), None)
+    if not child:
+        raise CommandError(-32602, f"页面不存在: {page_id}")
+
+    def mutate(tree: NodeTree):
+        target = next((c for c in tree.root.children if c.id == page_id), None)
+        if target:
+            target.name = name
+
+    store.apply(mutate)
+    return {"page": {"id": page_id, "name": name}, "version": store.version}
+
+
+@_register("page.remove")
+def _page_remove(store: Store, params: dict) -> dict:
+    """删除页面 (至少保留一个页面)。"""
+    page_id = params["pageId"]
+    if len(store.tree.root.children) <= 1:
+        raise CommandError(-32602, "至少保留一个页面")
+    if not any(c.id == page_id for c in store.tree.root.children):
+        raise CommandError(-32602, f"页面不存在: {page_id}")
+
+    def mutate(tree: NodeTree):
+        tree.root.children = [c for c in tree.root.children if c.id != page_id]
+
+    store.apply(mutate)
+    return {"version": store.version}
 
 
 @_register("node.reorder")

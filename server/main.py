@@ -997,6 +997,9 @@ _ACTIVITY_LABELS = {
     "history.undo": "正在撤销…",
     "history.redo": "正在重做…",
     "history.rollback_turn": "正在回滚本轮修改…",
+    "page.create": "正在新建页面…",
+    "page.rename": "正在重命名页面…",
+    "page.remove": "正在删除页面…",
 }
 
 

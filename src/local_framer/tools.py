@@ -329,6 +329,25 @@ PARAM_SCHEMAS: dict[str, dict] = {
         },
         "required": ["nodeId"], "additionalProperties": False,
     },
+    "page.list": {"type": "object", "properties": {}, "additionalProperties": False},
+    "page.create": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "页面名 (缺省自动编号)"},
+            "pageId": {"type": "string", "description": "可选页面 id"},
+        },
+        "additionalProperties": False,
+    },
+    "page.rename": {
+        "type": "object",
+        "properties": {"pageId": {"type": "string"}, "name": {"type": "string"}},
+        "required": ["pageId", "name"], "additionalProperties": False,
+    },
+    "page.remove": {
+        "type": "object",
+        "properties": {"pageId": {"type": "string"}},
+        "required": ["pageId"], "additionalProperties": False,
+    },
     "design.animate": {
         "type": "object",
         "properties": {
@@ -463,6 +482,10 @@ _DESCRIPTIONS = {
     "variant.list": "列出节点的变体与当前选中",
     "variant.set": "切换节点变体",
     "variant.define": "声明新变体 (含属性覆盖)",
+    "page.list": "列出所有页面 (root 顶层子树, 用于多页面路由)",
+    "page.create": "新建页面 (空顶层 Frame)",
+    "page.rename": "重命名页面",
+    "page.remove": "删除页面 (至少保留一个)",
     "design.animate": "给节点添加入场动画",
     "design.interaction": "给节点添加 hover/tap 交互效果 (scale/shift/opacity/glow)",
     "breakpoint.list": "列出响应式断点",

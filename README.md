@@ -71,7 +71,7 @@ npm run dev
 
 ### Agent 协议
 
-画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 42 个方法(单一 schema 驱动):
+画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 46 个方法(单一 schema 驱动):
 
 ```
 node.create / node.update / node.delete / node.clone
@@ -81,6 +81,7 @@ design.animate / design.interaction / design.applyTokens / design.askUser / desi
 design.brief.get / design.brief.set
 history.undo / history.redo / history.rollback_turn
 node.reorder
+page.list / page.create / page.rename / page.remove
 breakpoint.list / breakpoint.set / breakpoint.override.set / breakpoint.grid.set / breakpoint.grid.clear
 canvas.get_tree / canvas.get_node / canvas.apply_ops / canvas.audit / canvas.getLayout / canvas.screenshot / canvas.styles
 icon.list / icon.insert / assets.searchImages / assets.insertImage
@@ -100,6 +101,10 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 - **动效** — 入场动画(fade/slide/scale/rotate,支持 spring / loop / scroll-trigger)、hover/tap 交互(shift/scale/opacity/glow)
 - **变体** — 节点多组属性覆盖,可切换生效
 - **组件库** — 内置按钮、卡片、导航、split hero、feature mosaic、quote、footer 等 8 个设计 recipe;可从画布提升新组件
+- **Plan mode** — Agent 做复杂改动前先提交方案, 经用户接受后才执行; 拒绝自动回滚本轮
+- **自动组件化** — 检测到相似兄弟结构时提议合并为组件, 一键转换 (保序替换为实例)
+- **多页面路由** — root 顶层子树即页面, 顶栏切换/新建/删除; 每页可独立编辑
+- **静态 HTML 导出** — 把当前页面渲染捕获为自包含静态 HTML 文件 (内联计算样式, 无 JS 依赖)
 - **表单与 Overlay** — 原生表单输入、提交实例、Fixed/Relative Overlay、遮罩关闭与滚动锁定
 - **CMS** — Collection / Variable / Item 数据契约、模板重复、RichText 与图片变量绑定
 - **Code Override** — 声明式事件+状态+条件,绑定 click / hover / scroll 交互逻辑
@@ -143,7 +148,7 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 三层契约严格一一对应,**schemata 由实现自动生成**,并有测试守卫防止漂移:
 
 - Python `models.py` ↔ TypeScript `types.ts` — 21 个模型字段级一致
-- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 42 方法一致
+- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 46 方法一致
 - `schema/nodes.json` — 由 `NodeTree.model_json_schema()` 生成
 
 重新生成 schema:

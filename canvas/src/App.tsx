@@ -546,6 +546,39 @@ export function App() {
     setEditingId(null);
   }, []);
 
+  // ---- P3: 多页面路由 + 静态导出 ----
+  const [viewRootId, setViewRootId] = useState("root");
+  const pages = useMemo(() => renderedTree?.children ?? [], [renderedTree]);
+  const viewRoot = useMemo(
+    () => pages.find((c) => c.id === viewRootId) ?? null,
+    [pages, viewRootId],
+  );
+
+  const handlePageCreate = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client) return;
+    const n = (renderedTree?.children?.length ?? 0) + 1;
+    const res = await client.command("page.create", { name: `页面 ${n}` }) as { page?: { id?: string } };
+    if (res.page?.id) setViewRootId(res.page.id);
+    refreshTree().catch(() => undefined);
+  }, [refreshTree, renderedTree]);
+
+  const handlePageRemove = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client || !viewRoot || viewRoot.id === "root") return;
+    await client.command("page.remove", { pageId: viewRoot.id });
+    setViewRootId("root");
+    refreshTree().catch(() => undefined);
+  }, [clientRef, refreshTree, viewRoot]);
+
+  const handleExport = useCallback(() => {
+    const host = screenshotHostRef.current;
+    if (!host) return;
+    import("./exportHtml").then(({ exportPageHtml }) =>
+      exportPageHtml(host, viewRoot?.name ?? (renderedTree?.name || "page")),
+    );
+  }, [renderedTree, viewRoot]);
+
   return (
     <div className="app">
       <div className="topbar">
@@ -564,6 +597,21 @@ export function App() {
           </span>
         )}
         <div className="spacer" />
+        {/* P3 多页面路由 */}
+        {pages.length > 0 && (
+          <span style={{ display: "flex", gap: 2, alignItems: "center" }}>
+            <select
+              value={viewRootId}
+              onChange={(ev) => setViewRootId(ev.target.value)}
+              title="页面路由"
+              style={{ fontSize: 11, padding: "2px 4px", background: "#18181b", color: "var(--text)", border: "1px solid var(--panel-border)", borderRadius: 5, maxWidth: 130 }}
+            >
+              {pages.map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
+            </select>
+            <button className="tool-btn" style={{ fontSize: 11, padding: "2px 8px" }} onClick={handlePageCreate} disabled={!connected} title="新建页面">＋</button>
+            <button className="tool-btn" style={{ fontSize: 11, padding: "2px 8px" }} onClick={handlePageRemove} disabled={!connected || !viewRoot || viewRoot.id === "root"} title="删除当前页面">🗑</button>
+          </span>
+        )}
         <div className="conn">
           <span className={"dot " + (connected ? "on" : "off")} />
           {connected ? "画布已连接" : "仅本地"}
@@ -574,6 +622,7 @@ export function App() {
         <button className="tool-btn" onClick={redo} disabled={!connected}>重做</button>
         <button className="tool-btn" onClick={deleteSelected} disabled={!selectedIds.length}>删除</button>
         <button className="tool-btn" onClick={duplicateSelected} disabled={!selectedIds.length}>复制</button>
+        <button className="tool-btn" onClick={handleExport} title="导出当前页面为静态 HTML">导出 HTML</button>
       </div>
 
       <div className="main">
@@ -584,6 +633,7 @@ export function App() {
           {renderedTree && (
             <Viewport
               root={renderedTree}
+              viewRoot={viewRoot}
               collections={collections}
               selectedId={selectedId}
               selectedIds={selectedIds}

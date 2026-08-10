@@ -44,6 +44,8 @@ interface DragSession {
 
 interface Props {
   root: LFNode;
+  /** P3: 多页面视图 — 渲染哪个顶层子树 (缺省渲染整棵树) */
+  viewRoot?: LFNode | null;
   collections: CMSCollection[];
   selectedId: string | null;
   selectedIds: string[];
@@ -67,7 +69,7 @@ interface Props {
 }
 
 export function Viewport({
-  root, collections, selectedId, selectedIds, hoveredId, activityNodeIds, viewRef, editingId, activeGrid,
+  root, viewRoot, collections, selectedId, selectedIds, hoveredId, activityNodeIds, viewRef, editingId, activeGrid,
   onSelect, onToggleSelect, onSelectMany, onHover,
   onNodeDragStart, onNodeDragMove, onNodeDragCommit, onBackgroundClick, onLayoutReport,
   onStartTextEdit, onCommitTextEdit, onCancelTextEdit,
@@ -713,7 +715,7 @@ export function Viewport({
       }}
     >
       <div style={worldStyle}>
-        <NodeView node={root} collections={collections} onSelect={handleNodeClick} onDragStart={beginNodeDrag} selectedId={selectedId} hoveredId={hoveredId} activityNodeIds={activityNodeIds} />
+        <NodeView node={viewRoot ?? root} collections={collections} onSelect={handleNodeClick} onDragStart={beginNodeDrag} selectedId={selectedId} hoveredId={hoveredId} activityNodeIds={activityNodeIds} />
       </div>
 
       {gridLines}

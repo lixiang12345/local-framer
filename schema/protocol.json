@@ -892,6 +892,69 @@
       }
     },
     {
+      "name": "page.create",
+      "description": "新建页面 (空顶层 Frame)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "页面名 (缺省自动编号)"
+          },
+          "pageId": {
+            "type": "string",
+            "description": "可选页面 id"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "page.list",
+      "description": "列出所有页面 (root 顶层子树, 用于多页面路由)",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "page.remove",
+      "description": "删除页面 (至少保留一个)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "pageId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pageId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "page.rename",
+      "description": "重命名页面",
+      "params": {
+        "type": "object",
+        "properties": {
+          "pageId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pageId",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "selection.get",
       "description": "读取画布选区",
       "params": {

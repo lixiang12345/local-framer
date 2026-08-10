@@ -1031,3 +1031,39 @@ def test_component_auto_propose_finds_similar_groups(store):
     assert top["parentId"] == store.tree.root.id
     assert top["suggestedName"].startswith("Card")
     assert len(top["indices"]) == 3
+
+
+# ---------- P3: 多页面路由 ----------
+
+def test_page_create_rename_list_remove(store):
+    before = store.version
+    r = call(store, "page.create", {"name": "关于我们"})
+    pid = r["page"]["id"]
+    assert r["page"]["name"] == "关于我们"
+    assert store.version > before
+    pages = call(store, "page.list")["pages"]
+    assert any(p["id"] == pid and p["name"] == "关于我们" for p in pages)
+
+    call(store, "page.rename", {"pageId": pid, "name": "About"})
+    pages = call(store, "page.list")["pages"]
+    assert next(p for p in pages if p["id"] == pid)["name"] == "About"
+
+    # 不能重命名不存在页面
+    with pytest.raises(CommandError, match="页面不存在"):
+        call(store, "page.rename", {"pageId": "nope", "name": "X"})
+
+
+def test_page_remove_keeps_at_least_one(store):
+    # 初始已有 Hero 页面; 再造两个
+    p1 = call(store, "page.create", {"name": "A"})["page"]["id"]
+    p2 = call(store, "page.create", {"name": "B"})["page"]["id"]
+    call(store, "page.remove", {"pageId": p1})
+    pages = call(store, "page.list")["pages"]
+    assert [p["id"] for p in pages] == ["root", p2]
+
+    # 删到只剩一个时禁止删除
+    call(store, "page.remove", {"pageId": p2})
+    pages = call(store, "page.list")["pages"]
+    assert [p["id"] for p in pages] == ["root"]
+    with pytest.raises(CommandError, match="至少保留一个页面"):
+        call(store, "page.remove", {"pageId": "root"})

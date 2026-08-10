@@ -119,3 +119,16 @@ def test_command_auto_propose_via_http(client):
     r = client.post("/api/command", json={"method": "component.auto_propose"})
     assert r.json()["ok"] is True
     assert any(p["memberCount"] >= 2 for p in r.json()["result"]["proposals"])
+
+
+def test_command_pages_via_http(client):
+    r = client.post("/api/command", json={"method": "page.create", "params": {"name": "产品"}})
+    assert r.json()["ok"] is True
+    pid = r.json()["result"]["page"]["id"]
+    r = client.post("/api/command", json={"method": "page.list"})
+    assert any(p["id"] == pid for p in r.json()["result"]["pages"])
+    r = client.post("/api/command", json={"method": "page.rename",
+                                          "params": {"pageId": pid, "name": "Products"}})
+    assert r.json()["ok"] is True
+    r = client.post("/api/command", json={"method": "page.remove", "params": {"pageId": pid}})
+    assert r.json()["ok"] is True
