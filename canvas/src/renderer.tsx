@@ -501,11 +501,16 @@ function textStyle(n: LFNode): CSSProperties {
     wordBreak: "break-word",
     textShadow: ts ? `${ts.offsetX}px ${ts.offsetY}px ${ts.blur}px ${ts.color}` : undefined,
     WebkitTextStroke: t.textStroke ? `${t.textStrokeWidth || 1}px ${t.textStroke}` : undefined,
-    textDecoration: (t as any).textDecoration !== "none" ? (t as any).textDecoration : undefined,
+    // NOTE: never emit explicit undefined for these keys — in the rootProps
+    // style merge a later `key: undefined` would override an earlier
+    // formReset value (e.g. textDecoration: "none" for <a>/<button> tags).
+    ...((t as any).textDecoration !== "none" ? {
+      textDecoration: (t as any).textDecoration,
+      ...((t as any).textDecorationStyle ? { textDecorationStyle: (t as any).textDecorationStyle } : {}),
+    } : {}),
     textDecorationColor: (t as any).textDecorationColor || undefined,
-    textDecorationStyle: (t as any).textDecoration !== "none" ? (t as any).textDecorationStyle : undefined,
     textDecorationThickness: (t as any).textDecorationThickness ?? undefined,
-    textTransform: ((t as any).textTransform !== "none" ? (t as any).textTransform : undefined) as any,
+    ...((t as any).textTransform !== "none" ? { textTransform: (t as any).textTransform } : {}),
     fontVariationSettings: fvsStr,
   };
 }
@@ -567,8 +572,11 @@ function renderTag(n: LFNode, forceSubmit = false): React.ElementType {
   if (n.type === "FormTextArea") return "textarea";
   if (n.type === "FormSelect") return "select";
   // Link is retained as a legacy node type; href is the real capability and
-  // works on Frame/Text/Component nodes too.
-  if (n.type === "Link" || n.href) return "a";
+  // works on Frame/Text/Component nodes too. An explicit htmlTag (e.g.
+  // "button") wins over the implicit anchor so href-bearing buttons render
+  // as buttons instead of blue underlined links.
+  if (n.type === "Link") return "a";
+  if (n.href) return n.htmlTag && SEMANTIC_TAGS.has(n.htmlTag) ? n.htmlTag : "a";
   return n.htmlTag && SEMANTIC_TAGS.has(n.htmlTag) ? n.htmlTag : "div";
 }
 
@@ -782,6 +790,22 @@ export const NodeView = React.memo(function NodeView({
     ? { contentVisibility: "auto", containIntrinsicSize: `${Math.max(1, effective.frame.width)}px ${Math.max(1, effective.frame.height)}px` }
     : {};
 
+  // Browser default styles for form controls / links would otherwise leak
+  // in (blue underlined link text, button borders/padding/font): neutralize
+  // them first; model-authored inline styles win because they spread later.
+  const formReset = /^(button|input|select|textarea|a)$/.test(String(rootTag))
+    ? {
+        appearance: "none",
+        WebkitAppearance: "none",
+        border: 0,
+        margin: 0,
+        padding: 0,
+        font: "inherit",
+        background: "transparent",
+        textDecoration: "none",
+        color: "inherit",
+      }
+    : {};
   const rootProps = {
     "data-node-id": node.id,
     "data-node-type": effective.type,
@@ -790,6 +814,7 @@ export const NodeView = React.memo(function NodeView({
     "data-scroll-behavior": effective.layout.scrollBehavior !== "none" ? effective.layout.scrollBehavior : undefined,
     "data-code-state": codeState && Object.keys(codeState).length > 0 ? JSON.stringify(codeState) : undefined,
     style: {
+      ...formReset,
       ...base,
       ...flex,
       ...grid,

@@ -343,4 +343,43 @@ describe("NodeView tree rendering", () => {
     expect(markup).not.toContain("var(--variable-");
     expect(markup).toContain('data-node-id="item-acard-template"');
   });
+
+  it("renders href-bearing buttons as <button> without browser link styles", () => {
+    // 回归: 模型给按钮设 href 时, 渲染器曾强制转成 <a> → 蓝色 + 下划线
+    const btn = node("cta", "Frame");
+    btn.href = "#start";
+    btn.htmlTag = "button";
+    btn.layout.direction = "none";
+    btn.style.fills = [{ color: "#5B3FD1", opacity: 1 }];
+
+    const markup = renderToStaticMarkup(<NodeView node={btn} />);
+
+    expect(markup).toMatch(/<button\b/);
+    expect(markup).not.toContain('<a ');
+    // formReset: 无下划线/默认边框/padding/字体污染
+    expect(markup).toContain("text-decoration:none");
+    expect(markup).toContain("border:0");
+    expect(markup).toContain("appearance:none");
+  });
+
+  it("renders plain href Text as <a> with the link target", () => {
+    const link = textNode("nav-link", "产品能力");
+    link.href = "#product";
+
+    const markup = renderToStaticMarkup(<NodeView node={link} />);
+
+    expect(markup).toMatch(/<a\s[^>]*href="#product"/);
+    // textDecoration none 的数据不得把 formReset 的下划线清除逻辑冲掉
+    expect(markup).toContain("text-decoration:none");
+  });
+
+  it("keeps an explicit text-decoration: underline when the model asks for it", () => {
+    const link = textNode("deco-link", "文档");
+    link.href = "#docs";
+    link.style.text!.textDecoration = "underline";
+
+    const markup = renderToStaticMarkup(<NodeView node={link} />);
+
+    expect(markup).toContain("text-decoration:underline");
+  });
 });
