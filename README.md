@@ -149,6 +149,22 @@ LF_STATE=canvas/state.empty.json .venv/bin/python -m src.local_framer.mcp_server
 }
 ```
 
+## 验收脚本(回归时可一键重跑)
+
+| 脚本 | 验证点 | 前提 |
+| --- | --- | --- |
+| `scripts/smoke_agent_e2e.py` | 真实模型端到端: activity/tool/done 事件流 + 画布节点断言 | 后端 8177 + `.env` 真实模型 |
+| `scripts/smoke_agent_plan.py` | 真实模型 Plan mode: 模型提交 design.plan → 自动接受 → 继续执行 | 同上 (建议独立 `LF_STATE`) |
+| `scripts/smoke_export_html.py` | 浏览器导出保真: CDP 真实点击导出按钮, 9 项断言 (内联样式/无污染/自包含) | 后端 + 本机 Chrome |
+| `scripts/smoke_agent_error.py` | 错误路径: 无 key 时应收到 `agent.error` 而非挂死 | 后端 (不设 key) |
+
+```bash
+# 示例: 真实模型端到端 (先用独立状态, 避免污染仓库)
+cp canvas/state.empty.json /tmp/lf-e2e.json && \
+  LF_STATE=/tmp/lf-e2e.json .venv/bin/python -m uvicorn server.main:app --port 8177 & \
+  sleep 2 && .venv/bin/python scripts/smoke_agent_e2e.py --timeout 300
+```
+
 ## 项目结构
 
 ```
