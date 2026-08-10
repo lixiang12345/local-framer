@@ -30,7 +30,9 @@ def build() -> dict:
         "transport": "json-rpc 2.0 over WebSocket",
         "description": "画布与 agent 之间的统一协议。方法 = 命令,通知 = 事件。",
         "events": {
+            "canvas.layout_report": "画布向服务端上报真实 DOM 测量 {version, breakpointId, nodes, overflow, measuredAt}",
             "tree.snapshot": "节点树整树快照广播 {root, version}",
+            "tree.delta": "增量节点广播 {baseVersion, version, upserts, deletedIds, breakpoints, activeBreakpoint}",
             "agent.text": "agent 流式文本 {text}",
             "agent.thinking": "agent 思考流 {text}",
             "agent.activity": "agent 正在执行的方法 {method, nodeIds, hint}",

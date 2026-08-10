@@ -53,6 +53,10 @@ export const sessionLogPlugin: ClientPlugin = {
   onCanvasEvent: (ev: CanvasEvent) => {
     if (ev.event === "tree.snapshot") {
       append("canvas", `Snapshot v${ev.version}`);
+    } else if (ev.event === "tree.delta") {
+      const changed = Array.isArray(ev.upserts) ? ev.upserts.length : 0;
+      const deleted = Array.isArray(ev.deletedIds) ? ev.deletedIds.length : 0;
+      append("canvas", `Delta v${ev.version} (${changed} upsert, ${deleted} delete)`);
     }
   },
 };

@@ -21,6 +21,7 @@ const CURSORS = ["auto", "pointer", "grab", "grabbing", "not-allowed", "crosshai
 const TEXT_DECORATIONS = ["none", "underline", "line-through", "overline", "underline overline"];
 const TEXT_DECORATION_STYLES = ["solid", "double", "dotted", "dashed", "wavy"];
 const TEXT_TRANSFORMS = ["none", "uppercase", "lowercase", "capitalize"];
+const SEMANTIC_TAGS = ["div", "section", "header", "footer", "main", "nav", "article", "aside", "form", "button", "label", "figure", "figcaption", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "a"];
 
 function Field({ label, children }: { label: string; children?: React.ReactNode }) {
   return (
@@ -53,6 +54,26 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
         <Field label="名称">
           <input type="text" value={node.name} onChange={(e) => u({ name: e.target.value })} />
         </Field>
+        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+          <Field label="语义标签">
+            <select value={node.htmlTag ?? "div"} onChange={(e) => u({ htmlTag: e.target.value === "div" ? null : e.target.value })}>
+              {SEMANTIC_TAGS.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+            </select>
+          </Field>
+          <Field label="ARIA role">
+            <input type="text" value={node.semanticRole ?? ""} placeholder="可选" onChange={(e) => u({ semanticRole: e.target.value || null })} />
+          </Field>
+        </div>
+        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+          <Field label="链接地址">
+            <input type="text" value={node.href ?? ""} placeholder="/about 或 https://..." onChange={(e) => u({ href: e.target.value || null })} />
+          </Field>
+          <Field label="打开方式">
+            <select value={node.target} onChange={(e) => u({ target: e.target.value })}>
+              <option value="_self">当前窗口</option><option value="_blank">新窗口</option><option value="_parent">父窗口</option><option value="_top">顶层窗口</option>
+            </select>
+          </Field>
+        </div>
         <div className="field-grid">
           <Field label="类型">
             <input type="text" value={node.type} disabled style={{ opacity: 0.6 }} />
@@ -146,7 +167,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
         </div>
       </div>
 
-      {node.type === "Text" && (
+      {(node.type === "Text" || node.type === "RichText") && (
         <div className="prop-section">
           <Field label="文本">
             <textarea
@@ -208,6 +229,158 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
         <div className="prop-section">
           <Field label="图片地址">
             <input type="text" value={node.src ?? ""} onChange={(e) => u({ src: e.target.value || null })} />
+          </Field>
+          <Field label="替代文本">
+            <input type="text" value={node.altText ?? ""} onChange={(e) => u({ altText: e.target.value || null })} />
+          </Field>
+          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+            <Field label="适配">
+              <select value={node.objectFit} onChange={(e) => u({ objectFit: e.target.value })}>
+                {['cover', 'contain', 'fill', 'none', 'scale-down'].map((fit) => <option key={fit} value={fit}>{fit}</option>)}
+              </select>
+            </Field>
+            <Field label="焦点 X">
+              <input type="text" value={node.fillImagePositionX ?? ""} placeholder="center 或 50%" onChange={(e) => u({ fillImagePositionX: e.target.value || null })} />
+            </Field>
+            <Field label="焦点 Y">
+              <input type="text" value={node.fillImagePositionY ?? ""} placeholder="center 或 50%" onChange={(e) => u({ fillImagePositionY: e.target.value || null })} />
+            </Field>
+          </div>
+        </div>
+      )}
+
+      {node.htmlTag === "form" && (
+        <div className="prop-section">
+          <Field label="提交按钮节点">
+            <input type="text" value={node.formSubmitButtonId ?? ""} placeholder="ComponentInstance id" onChange={(e) => u({ formSubmitButtonId: e.target.value || null })} />
+          </Field>
+        </div>
+      )}
+
+      {(["FormPlainTextInput", "FormTextArea", "FormCheckbox", "FormRadio", "FormSelect"] as string[]).includes(node.type) && (
+        <div className="prop-section">
+          <Field label="表单字段" />
+          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+            <Field label="名称"><input type="text" value={node.formInputName ?? ""} onChange={(e) => u({ formInputName: e.target.value || null })} /></Field>
+            <Field label="占位文本"><input type="text" value={node.formInputPlaceholder ?? ""} onChange={(e) => u({ formInputPlaceholder: e.target.value || null })} /></Field>
+            {node.type === "FormPlainTextInput" && (
+              <Field label="输入类型">
+                <select value={node.formTextInputType ?? "text"} onChange={(e) => u({ formTextInputType: e.target.value })}>
+                  {["text", "email", "password", "tel", "url", "number", "search"].map((type) => <option key={type} value={type}>{type}</option>)}
+                </select>
+              </Field>
+            )}
+            <Field label="必填"><input type="checkbox" checked={node.formInputRequired ?? false} onChange={(e) => u({ formInputRequired: e.target.checked })} /></Field>
+          </div>
+          {node.type === "FormSelect" && (
+            <Field label="选项">
+              <input type="text" value={(node.formInputOptions ?? []).join(", ")} placeholder="One, Two, Three" onChange={(e) => u({ formInputOptions: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} />
+            </Field>
+          )}
+        </div>
+      )}
+
+      {(node.type === "FixedOverlay" || node.type === "RelativeOverlay") && (
+        <div className="prop-section">
+          <Field label="Overlay" />
+          {node.type === "FixedOverlay" ? (
+            <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+              <Field label="背景"><input type="text" value={node.backdrop?.fill ?? "rgba(0,0,0,0.6)"} onChange={(e) => u({ "backdrop.fill": e.target.value })} /></Field>
+              <Field label="点击关闭"><input type="checkbox" checked={node.backdrop?.dismissible ?? true} onChange={(e) => u({ "backdrop.dismissible": e.target.checked })} /></Field>
+              <Field label="锁定滚动"><input type="checkbox" checked={node.backdrop?.blockScroll ?? true} onChange={(e) => u({ "backdrop.blockScroll": e.target.checked })} /></Field>
+            </div>
+          ) : (
+            <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+              <Field label="方位">
+                <select value={node.floatingPlacement ?? "bottom"} onChange={(e) => u({ floatingPlacement: e.target.value })}>
+                  {["top", "right", "bottom", "left"].map((value) => <option key={value} value={value}>{value}</option>)}
+                </select>
+              </Field>
+              <Field label="对齐">
+                <select value={node.floatingAlignment ?? "start"} onChange={(e) => u({ floatingAlignment: e.target.value })}>
+                  {["start", "center", "end"].map((value) => <option key={value} value={value}>{value}</option>)}
+                </select>
+              </Field>
+              <Field label="垂直偏移"><Num value={node.floatingOffsetY ?? 0} onCommit={(value) => u({ floatingOffsetY: value })} /></Field>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(node.onTap?.some((action) => action.action === "SHOW_OVERLAY") || node.children.some((child) => child.type === "FixedOverlay" || child.type === "RelativeOverlay")) && (
+        <div className="prop-section">
+          <Field label="打开 Overlay">
+            <input
+              type="text"
+              value={node.onTap?.find((action) => action.action === "SHOW_OVERLAY")?.controls?.overlay ?? ""}
+              placeholder="overlay node id"
+              onChange={(e) => u({ onTap: e.target.value ? [{ action: "SHOW_OVERLAY", controls: { overlay: e.target.value } }] : [] })}
+            />
+          </Field>
+        </div>
+      )}
+
+      {node.collectionList && (
+        <div className="prop-section">
+          <Field label="Collection List" />
+          <Field label="集合">
+            <input
+              type="text"
+              value={String(node.collectionList.collection ?? "")}
+              onChange={(e) => u({ "collectionList.collection": e.target.value })}
+            />
+          </Field>
+          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+            <Field label="模板节点">
+              <select
+                value={String(node.collectionList.repeatedDescendantId ?? "")}
+                onChange={(e) => u({ "collectionList.repeatedDescendantId": e.target.value })}
+              >
+                <option value="">选择子节点</option>
+                {node.children.map((child) => <option key={child.id} value={child.id}>{child.name}</option>)}
+              </select>
+            </Field>
+            <Field label="数量">
+              <Num
+                value={Number(node.collectionList.limit ?? 0)}
+                onCommit={(value) => u({ "collectionList.limit": Math.max(0, Math.floor(value)) })}
+              />
+            </Field>
+          </div>
+        </div>
+      )}
+
+      {(node.type === "Video" || node.type === "Embed") && (
+        <div className="prop-section">
+          <Field label={node.type === "Video" ? "视频地址" : "嵌入地址"}>
+            <input type="text" value={node.src ?? ""} onChange={(e) => u({ src: e.target.value || null })} />
+          </Field>
+          {node.type === "Video" && (
+            <>
+              <Field label="封面地址">
+                <input type="text" value={node.poster ?? ""} onChange={(e) => u({ poster: e.target.value || null })} />
+              </Field>
+              <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+                <Field label="控件"><input type="checkbox" checked={node.controls} onChange={(e) => u({ controls: e.target.checked })} /></Field>
+                <Field label="自动播放"><input type="checkbox" checked={node.autoplay} onChange={(e) => u({ autoplay: e.target.checked })} /></Field>
+                <Field label="循环"><input type="checkbox" checked={node.loop} onChange={(e) => u({ loop: e.target.checked })} /></Field>
+                <Field label="静音"><input type="checkbox" checked={node.muted} onChange={(e) => u({ muted: e.target.checked })} /></Field>
+                <Field label="行内播放"><input type="checkbox" checked={node.playsInline} onChange={(e) => u({ playsInline: e.target.checked })} /></Field>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {node.type === "Shape" && (
+        <div className="prop-section">
+          <Field label="图形">
+            <select value={node.shape} onChange={(e) => u({ shape: e.target.value })}>
+              <option value="rectangle">矩形</option>
+              <option value="ellipse">椭圆</option>
+              <option value="triangle">三角形</option>
+              <option value="line">线条</option>
+            </select>
           </Field>
         </div>
       )}

@@ -1,6 +1,6 @@
 // 画布 ↔ 后端协议客户端 (WebSocket, JSON-RPC 2.0)。
 // 与 schema/protocol.json 对应。命令结果按 id 解析 Promise,
-// 服务端广播事件 (tree.snapshot / agent.*) 通过 onEvent 回调。
+// 服务端广播事件 (tree.snapshot / tree.delta / agent.*) 通过 onEvent 回调。
 
 import type { RpcResponse, ServerEvent, TreeSnapshot } from "./types";
 
@@ -12,17 +12,27 @@ export class ProtocolClient {
   private pending = new Map<number, (r: RpcResponse) => void>();
   private handlers = new Map<string, EventHandler[]>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
   onOpen: (() => void) | null = null;
   onClose: (() => void) | null = null;
 
   connect(url: string): void {
-    this.ws = new WebSocket(url);
-    this.ws.onopen = () => this.onOpen?.();
-    this.ws.onmessage = (ev) => this.dispatch(JSON.parse(ev.data));
-    this.ws.onclose = () => {
+    this.closed = false;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    const socket = new WebSocket(url);
+    this.ws = socket;
+    socket.onopen = () => this.onOpen?.();
+    socket.onmessage = (ev) => this.dispatch(JSON.parse(ev.data));
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
+      this.ws = null;
+      this.rejectPending("连接已断开");
       this.onClose?.();
-      // 断线自动重连 (代理/后端重启后自愈)
-      this.reconnectTimer = setTimeout(() => this.connect(url), 1200);
+      if (!this.closed) {
+        // 断线自动重连 (代理/后端重启后自愈)
+        this.reconnectTimer = setTimeout(() => this.connect(url), 1200);
+      }
     };
   }
 
@@ -51,6 +61,12 @@ export class ProtocolClient {
     });
   }
 
+  notify(event: string, data: Record<string, unknown>): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ event, ...data }));
+    }
+  }
+
   undo(): Promise<{ version: number }> { return this.command("history.undo"); }
   redo(): Promise<{ version: number }> { return this.command("history.redo"); }
   getTree(): Promise<TreeSnapshot> { return this.command("canvas.get_tree"); }
@@ -69,9 +85,19 @@ export class ProtocolClient {
   }
 
   close(): void {
+    this.closed = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.ws?.close();
+    this.reconnectTimer = null;
+    const socket = this.ws;
     this.ws = null;
+    this.rejectPending("连接已关闭");
+    socket?.close();
+  }
+
+  private rejectPending(message: string): void {
+    const error: RpcResponse = { error: { code: -32000, message } };
+    for (const callback of this.pending.values()) callback(error);
+    this.pending.clear();
   }
 
   private dispatch(msg: RpcResponse | ServerEvent): void {

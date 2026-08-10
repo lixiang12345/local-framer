@@ -11,6 +11,7 @@ interface Msg {
   collapsed?: boolean;
 }
 interface AskUser { question: string; options: string[]; }
+interface AgentActivity { text: string; round?: number; phase?: string; }
 
 const SUGGESTIONS = [
   "把主色换成深蓝,重排 hero 区域",
@@ -19,8 +20,7 @@ const SUGGESTIONS = [
   "撤销最后一步操作",
 ];
 
-export function AgentPanel({ onRefresh, onActivity, fill }: {
-  onRefresh: () => void;
+export function AgentPanel({ onActivity, fill }: {
   onActivity: (nodeIds: string[], active: boolean) => void;
   /** 填满父容器(用于右侧面板 Tab);默认底部固定高度条 */
   fill?: boolean;
@@ -31,6 +31,7 @@ export function AgentPanel({ onRefresh, onActivity, fill }: {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [askUser, setAskUser] = useState<AskUser | null>(null);
+  const [activity, setActivity] = useState<AgentActivity | null>(null);
   const [showThinking, setShowThinking] = useState(false);
   const [activePluginId, setActivePluginId] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -56,6 +57,7 @@ export function AgentPanel({ onRefresh, onActivity, fill }: {
     setMsgs((p) => [...p, { kind: "user", text: t }]);
     setAskUser(null);
     setBusy(true);
+    setActivity({ text: "正在准备设计上下文…", phase: "prepare" });
     thinkingAcc.current = "";
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "prompt", text: t }));
@@ -72,7 +74,11 @@ export function AgentPanel({ onRefresh, onActivity, fill }: {
     setAskUser(null);
     setMsgs((p) => [...p, { kind: "user", text: answer }]);
     if (wsRef.current?.readyState === WebSocket.OPEN) {
+      setBusy(true);
+      setActivity({ text: "正在处理你的回复…", phase: "input" });
       wsRef.current.send(JSON.stringify({ type: "answer", text: answer }));
+    } else {
+      setMsgs((p) => [...p, { kind: "error", text: "agent 通道已断开，请刷新后重试" }]);
     }
   }, [askUser]);
 
@@ -92,23 +98,31 @@ export function AgentPanel({ onRefresh, onActivity, fill }: {
       } else if (d.event === "agent.activity") {
         // Show what agent is doing in the activity bar, highlight nodes
         push({ kind: "activity", text: d.hint || d.method, method: d.method });
+        setActivity({ text: d.hint || d.method, round: d.round, phase: d.phase });
         onActivity(d.nodeIds || [], true);
       } else if (d.event === "agent.tool") {
         // Clear activity highlight
         onActivity([], false);
+        setActivity({ text: "正在同步画布并检查结果…", round: d.round, phase: "sync" });
         push({ kind: "tool", method: d.method, text: shortToolText(d) });
+      } else if (d.event === "agent.toolError") {
+        onActivity([], false);
+        setActivity({ text: "工具参数失败，Agent 正在修正…", round: d.round, phase: "tool" });
+        push({ kind: "error", method: d.method, text: `${d.method}: ${d.message}` });
       } else if (d.event === "agent.askUser") {
         // Pause — agent needs human input
         onActivity([], false);
         setAskUser({ question: d.question, options: d.options || [] });
+        setActivity({ text: "等待你的回复…", phase: "input" });
         setBusy(false);
         push({ kind: "agent", text: "🤔 " + d.question });
       } else if (d.event === "agent.done") {
         onActivity([], false);
+        setActivity(null);
         setBusy(false);
-        onRefresh();
       } else if (d.event === "agent.error") {
         onActivity([], false);
+        setActivity(null);
         push({ kind: "error", text: d.text });
         setBusy(false);
       }
@@ -137,13 +151,15 @@ export function AgentPanel({ onRefresh, onActivity, fill }: {
       ...(fill ? { flex: 1, minHeight: 0 } : {}),
     }}>
       {/* Activity indicator bar — shows what agent is currently doing */}
-      {busy && (
+      {(busy || askUser) && (
         <div style={{
           padding: "3px 12px", fontSize: 11, color: "#93c5fd", background: "rgba(59,130,246,0.08)",
           display: "flex", alignItems: "center", gap: 6, borderBottom: "1px solid var(--panel-border)",
         }}>
           <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#60a5fa", animation: "lf-pulse 1s infinite", display: "inline-block" }} />
-          {askUser ? "等待你的回复…" : "Agent 正在工作中…"}
+          <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {activity?.text || (askUser ? "等待你的回复…" : "正在准备设计上下文…")}
+          </span>
         </div>
       )}
 
@@ -182,7 +198,9 @@ export function AgentPanel({ onRefresh, onActivity, fill }: {
               </span>
             ))}
           </div>
-          {busy && <span style={{ color: "#60a5fa", fontSize: 10, textTransform: "none", letterSpacing: 0 }}>生成中…</span>}
+          {busy && <span style={{ color: "#60a5fa", fontSize: 10, textTransform: "none", letterSpacing: 0 }}>
+            {activity?.round ? `第 ${activity.round} 轮` : "准备中"}
+          </span>}
         </div>
         <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", padding: "4px 12px", display: "flex", flexDirection: "column", gap: 4 }}>
           {visibleMsgs.map((m, i) => (

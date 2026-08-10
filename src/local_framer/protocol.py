@@ -9,12 +9,33 @@
 from __future__ import annotations
 
 import copy
+import ipaddress
+import json
+import socket
 import uuid
+from urllib import error as urlerror
+from urllib import parse as urlparse
+from urllib import request as urlrequest
 from typing import Any, Callable
 
 from .icons import get_icon_svg, list_icons
-from .models import Animation, Layout, Node, NodeTree, Style, TextStyle, Variant
+from .models import (
+    Animation,
+    CMSCollection,
+    CollectionItem,
+    CollectionVariable,
+    DesignBrief,
+    Layout,
+    Node,
+    NodeTree,
+    Style,
+    TextStyle,
+    Variant,
+)
 from .store import Store
+
+_MAX_SEARCH_RESPONSE_BYTES = 2_000_000
+_MAX_DATA_IMAGE_CHARS = 12_000_000
 
 # 支持更新时用点路径定位嵌套字段,如 "layout.gap"
 _DOT_FIELDS = {
@@ -26,10 +47,18 @@ _DOT_FIELDS = {
 
 # 节点类型 → 允许直接设置的字段集合 (白名单)
 CREATE_FIELDS = {
-    "id", "type", "name", "frame", "layout", "style", "constraints",
-    "content", "src", "componentId", "componentOverrides", "variant",
+    "id", "type", "name", "htmlTag", "semanticRole", "ariaLabel", "frame", "layout", "style", "constraints",
+    "content", "visible", "src", "altText", "objectFit", "objectPosition",
+    "fillImagePositionX", "fillImagePositionY",
+    "shape", "href", "target", "poster", "controls", "autoplay", "loop", "muted", "playsInline",
+    "formInputName", "formTextInputType", "formInputRequired", "formInputPlaceholder",
+    "formInputValue", "formInputOptions", "formSubmitButtonId",
+    "backdrop", "floatingPlacement", "floatingAlignment", "floatingOffsetX", "floatingOffsetY",
+    "floatingCollisionDetection", "floatingCollisionPadding", "onTap",
+    "collectionList", "dataBinding", "scopeId", "groundNodeId", "originalId", "isReplica",
+    "componentId", "componentOverrides", "variant",
     "animation", "interaction", "variants", "codeOverride",
-    "fontVariationSettings",
+    "fontVariationSettings", "children",
 }
 
 
@@ -62,6 +91,12 @@ def _deep_get(node: Node, node_id: str) -> Node | None:
     return node.get(node_id)
 
 
+def _walk_nodes(node: Node):
+    yield node
+    for child in node.children:
+        yield from _walk_nodes(child)
+
+
 def _apply_dot_paths(node: Node, props: dict[str, Any]) -> Node:
     """支持 {'style.text.fontSize': 40} 形式的任意深度点路径更新。
 
@@ -73,6 +108,10 @@ def _apply_dot_paths(node: Node, props: dict[str, Any]) -> Node:
             if value is None:
                 node.model_fields_set.discard(path[0])
             else:
+                current = getattr(node, path[0], None)
+                if isinstance(value, dict) and hasattr(current, "model_dump"):
+                    merged = _deep_merge(current.model_dump(), value)
+                    value = type(current).model_validate(merged)
                 setattr(node, path[0], value)
             continue
         # 逐层下钻到父对象
@@ -95,8 +134,24 @@ def _apply_dot_paths(node: Node, props: dict[str, Any]) -> Node:
         elif value is None:
             obj.model_fields_set.discard(path[-1])
         else:
+            current = getattr(obj, path[-1], None)
+            if isinstance(value, dict) and hasattr(current, "model_dump"):
+                merged = _deep_merge(current.model_dump(), value)
+                value = type(current).model_validate(merged)
+            elif isinstance(obj, Style) and path[-1] == "text" and isinstance(value, dict):
+                value = TextStyle.model_validate(value)
             setattr(obj, path[-1], value)
     return node
+
+
+def _deep_merge(base: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in updates.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
 
 
 # ---------------------------------------------------------------- 协议注册表
@@ -119,10 +174,301 @@ def _get_tree(store: Store, params: dict) -> dict:
 
 @_register("canvas.get_node")
 def _get_node(store: Store, params: dict) -> dict:
-    node = store.get(params["nodeId"])
+    effective_tree = _effective_tree(store)
+    node = effective_tree.get(params["nodeId"])
     if not node:
         raise CommandError(-32602, f"节点不存在: {params['nodeId']}")
     return node.model_dump()
+
+
+@_register("canvas.audit")
+def _audit_canvas(store: Store, params: dict) -> dict:
+    from .quality import audit_tree
+
+    layout_report = getattr(store, "_layout_report", None)
+    if not isinstance(layout_report, dict) or (
+        layout_report.get("version") != store.version
+        or layout_report.get("breakpointId") != store.tree.activeBreakpoint
+    ):
+        layout_report = None
+    return audit_tree(_effective_tree(store), layout_report=layout_report)
+
+
+@_register("canvas.styles")
+def _get_styles(store: Store, params: dict) -> dict:
+    """返回画布实际使用的样式统计,供 agent 沿用项目已有风格。"""
+    from .quality import summarize_styles
+
+    return summarize_styles(_effective_tree(store))
+
+
+@_register("history.rollback_turn")
+def _rollback_turn(store: Store, params: dict) -> dict:
+    """回滚到最近一次 agent 轮次开始时的状态 (消息级回滚)。"""
+    version = store.rollback_turn()
+    if version is None:
+        raise CommandError(-32602, "没有可回滚的消息级基线;先运行一次 agent 生成。")
+    return {"version": version}
+
+
+@_register("canvas.getLayout")
+def _get_layout(store: Store, params: dict) -> dict:
+    report = dict(getattr(store, "_layout_report", {}) or {})
+    nodes = report.get("nodes") if isinstance(report.get("nodes"), dict) else {}
+    overflow = report.get("overflow") if isinstance(report.get("overflow"), list) else []
+    node_ids = params.get("nodeIds")
+    missing_node_ids: list[str] = []
+    if node_ids is not None:
+        if not isinstance(node_ids, list) or len(node_ids) > 1000 or not all(isinstance(node_id, str) for node_id in node_ids):
+            raise CommandError(-32602, "nodeIds 必须是最多 1000 个节点 id 的数组")
+        wanted = set(node_ids)
+        nodes = {node_id: nodes[node_id] for node_id in node_ids if node_id in nodes}
+        overflow = [issue for issue in overflow if isinstance(issue, dict) and issue.get("nodeId") in wanted]
+        missing_node_ids = [node_id for node_id in node_ids if node_id not in nodes]
+    report["nodes"] = nodes
+    report["overflow"] = overflow
+    report["missingNodeIds"] = missing_node_ids
+    report["currentVersion"] = store.version
+    report["currentBreakpointId"] = store.tree.activeBreakpoint
+    report["stale"] = (
+        report.get("version") != store.version
+        or report.get("breakpointId") != store.tree.activeBreakpoint
+    )
+    report.setdefault("version", None)
+    report.setdefault("breakpointId", None)
+    report.setdefault("measuredAt", None)
+    report.setdefault("receivedAt", None)
+    report.setdefault("totalNodes", 0)
+    report.setdefault("measuredNodes", 0)
+    report.setdefault("truncated", False)
+    return report
+
+
+def _effective_tree(store: Store) -> NodeTree:
+    """Return a detached view of the active responsive breakpoint."""
+    tree = copy.deepcopy(store.tree)
+    breakpoint = next((bp for bp in tree.breakpoints if bp.id == tree.activeBreakpoint), None)
+    if not breakpoint:
+        return tree
+    tree.root.frame.width = breakpoint.width
+    tree.root.frame.widthUnit = breakpoint.unit
+    if tree.activeBreakpoint == "desktop":
+        return tree
+    overrides = breakpoint.overrides or {}
+
+    def apply_node(node: Node) -> None:
+        props = overrides.get(node.id)
+        if props:
+            _apply_dot_paths(node, props)
+        for child in node.children:
+            apply_node(child)
+
+    apply_node(tree.root)
+    return tree
+
+
+@_register("assets.searchImages")
+def _search_images(store: Store, params: dict) -> dict:
+    query = str(params.get("query", "")).strip()
+    if not query:
+        raise CommandError(-32602, "query 不能为空")
+    limit = max(1, min(12, int(params.get("limit", 6))))
+    url = "https://api.openverse.org/v1/images/?" + urlparse.urlencode({
+        "q": query,
+        "page_size": limit,
+        "mature": "false",
+    })
+    request = urlrequest.Request(url, headers={"User-Agent": "local-framer/0.1"})
+    try:
+        with urlrequest.urlopen(request, timeout=8) as response:
+            raw = response.read(_MAX_SEARCH_RESPONSE_BYTES + 1)
+            if len(raw) > _MAX_SEARCH_RESPONSE_BYTES:
+                raise CommandError(-32001, "图片检索响应过大")
+            payload = json.loads(raw.decode("utf-8"))
+    except (OSError, TypeError, ValueError, urlerror.URLError) as exc:
+        raise CommandError(-32001, f"图片检索失败: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise CommandError(-32001, "图片检索返回格式无效")
+
+    images = []
+    for item in payload.get("results", [])[:limit]:
+        if not isinstance(item, dict) or not _is_safe_image_url(item.get("url"), allow_data=False):
+            continue
+        thumbnail = item.get("thumbnail")
+        if not _is_safe_image_url(thumbnail, allow_data=False):
+            thumbnail = item["url"]
+        images.append({
+            "title": item.get("title") or query,
+            "url": item["url"],
+            "thumbnail": thumbnail,
+            "width": item.get("width"),
+            "height": item.get("height"),
+            "creator": item.get("creator"),
+            "license": item.get("license"),
+            "licenseUrl": item.get("license_url"),
+            "source": item.get("source"),
+            "landingUrl": item.get("foreign_landing_url"),
+        })
+    return {"query": query, "images": images}
+
+
+def _is_safe_image_url(value: Any, *, allow_data: bool = True) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    if value.startswith("data:"):
+        return (
+            allow_data
+            and value.startswith("data:image/")
+            and len(value) <= _MAX_DATA_IMAGE_CHARS
+            and not _has_forbidden_url_chars(value)
+        )
+    return _is_http_url(value, public_only=True)
+
+
+def _has_forbidden_url_chars(value: str) -> bool:
+    decoded = value
+    for _ in range(3):
+        if "\\" in decoded or any(ord(char) < 32 or ord(char) == 127 for char in decoded):
+            return True
+        unquoted = urlparse.unquote(decoded)
+        if unquoted == decoded:
+            break
+        decoded = unquoted
+    return False
+
+
+def _is_http_url(value: Any, *, public_only: bool) -> bool:
+    if not isinstance(value, str) or not value or _has_forbidden_url_chars(value):
+        return False
+    try:
+        parsed = urlparse.urlparse(value)
+        hostname = parsed.hostname
+        parsed.port
+    except ValueError:
+        return False
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return False
+    if not public_only:
+        return True
+
+    hostname = hostname.lower().rstrip(".")
+    if "%" in hostname:
+        return False
+    if hostname == "localhost" or hostname.endswith(".localhost") or hostname.endswith(".local"):
+        return False
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        try:
+            address = ipaddress.ip_address(socket.inet_aton(hostname))
+        except OSError:
+            return True
+    return address.is_global
+
+
+def _is_safe_link_href(value: Any) -> bool:
+    if not isinstance(value, str) or not value or _has_forbidden_url_chars(value):
+        return False
+    if value.startswith("//"):
+        return False
+    if value.startswith("#"):
+        return True
+    if value.startswith("/"):
+        return True
+
+    try:
+        parsed = urlparse.urlparse(value)
+        parsed.port
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    if scheme in {"http", "https"}:
+        return _is_http_url(value, public_only=False)
+    if scheme == "mailto":
+        return bool(parsed.path) and not value.lower().startswith("mailto://")
+    return not scheme and not parsed.netloc
+
+
+def _validate_external_node_values(node: Node) -> None:
+    if node.type == "Embed" and node.src is not None and not _is_http_url(node.src, public_only=True):
+        raise CommandError(-32602, "Embed.src 必须是公开 http(s) URL")
+    if node.type == "Video":
+        if node.src is not None and not _is_http_url(node.src, public_only=True):
+            raise CommandError(-32602, "Video.src 必须是公开 http(s) URL，且不允许 data URL")
+        if node.poster is not None and not _is_http_url(node.poster, public_only=True):
+            raise CommandError(-32602, "Video.poster 必须是公开 http(s) URL，且不允许 data URL")
+    if node.href is not None and not _is_safe_link_href(node.href):
+        raise CommandError(-32602, "Link.href 不安全；仅允许 http(s)、mailto、锚点或相对路径")
+
+
+def _validate_external_node_tree(node: Node) -> None:
+    for candidate in _walk_nodes(node):
+        _validate_external_node_values(candidate)
+
+
+_BATCHABLE_METHODS = {
+    "node.create",
+    "node.update",
+    "node.delete",
+    "node.clone",
+    "assets.insertImage",
+    "design.applyTokens",
+    "component.insert",
+    "variant.set",
+    "variant.define",
+    "design.animate",
+    "design.interaction",
+    "design.brief.set",
+    "cms.collection.upsert",
+    "cms.item.upsert",
+    "breakpoint.set",
+    "breakpoint.override.set",
+    "icon.insert",
+}
+
+
+@_register("canvas.apply_ops")
+def _apply_ops(store: Store, params: dict) -> dict:
+    """Execute tree mutations atomically with one version and history entry."""
+    ops = params.get("ops")
+    if not isinstance(ops, list) or not ops:
+        raise CommandError(-32602, "ops 必须是非空数组")
+    if len(ops) > 100:
+        raise CommandError(-32602, "单次批量操作最多 100 条")
+
+    normalized: list[tuple[str, dict]] = []
+    for index, op in enumerate(ops):
+        if not isinstance(op, dict):
+            raise CommandError(-32602, f"第 {index + 1} 条操作必须是对象")
+        method = op.get("method")
+        op_params = op.get("params", {})
+        if method not in _BATCHABLE_METHODS:
+            raise CommandError(-32602, f"批量操作不支持: {method}")
+        if not isinstance(op_params, dict):
+            raise CommandError(-32602, f"第 {index + 1} 条操作的 params 必须是对象")
+        normalized.append((method, op_params))
+
+    results: list[Any] = []
+    with store.transaction():
+        for index, (method, op_params) in enumerate(normalized):
+            try:
+                results.append(execute(store, method, op_params))
+            except CommandError as exc:
+                raise CommandError(exc.code, f"第 {index + 1} 条操作失败: {exc.message}") from exc
+            except (KeyError, TypeError, ValueError) as exc:
+                raise CommandError(-32602, f"第 {index + 1} 条操作参数无效: {exc}") from exc
+
+    final_version = store.version
+    for result in results:
+        if isinstance(result, dict) and "version" in result:
+            result["version"] = final_version
+    return {"applied": len(results), "results": results, "version": final_version}
 
 
 @_register("node.create")
@@ -132,37 +478,100 @@ def _create(store: Store, params: dict) -> dict:
         raise CommandError(-32602, f"父节点不存在: {params.get('parentId')}")
     props = dict(params.get("props") or {})
     node_type = params.get("type") or props.pop("type", "Frame")
-    if node_type not in {"Frame", "Stack", "Text", "Image", "Vector", "Component", "Icon"}:
+    allowed_types = {
+        "Frame", "Stack", "Text", "Image", "Vector", "Component",
+        "ComponentInstance", "Icon", "Shape", "Video", "Embed", "Link",
+        "RichText", "FormPlainTextInput", "FormTextArea", "FormCheckbox",
+        "FormRadio", "FormSelect", "FixedOverlay", "RelativeOverlay",
+    }
+    if node_type not in allowed_types:
         raise CommandError(-32602, f"未知节点类型: {node_type}")
 
     node_id = params.get("nodeId") or props.pop("id", None) or _new_id()
-    data = {k: v for k, v in props.items() if k in CREATE_FIELDS or k == "interaction"}
-    data["id"] = node_id
-    data["type"] = node_type
-    data["name"] = data.get("name") or node_type
-    if node_type == "Text":
-        data.setdefault("content", "")
-        data.setdefault("style", {"text": TextStyle().model_dump()})
+    existing_ids = {candidate.id for candidate in _walk_nodes(store.tree.root)}
+    created_ids: list[str] = []
+    reserved_ids: set[str] = set()
+
+    def reserve_id(requested_id: str | None) -> str:
+        if requested_id:
+            if requested_id in existing_ids:
+                raise CommandError(-32602, f"节点 id 已存在: {requested_id}")
+            if requested_id in reserved_ids:
+                raise CommandError(-32602, f"子树中的节点 id 重复: {requested_id}")
+            child_id = requested_id
+        else:
+            child_id = _new_id()
+            while child_id in existing_ids or child_id in reserved_ids:
+                child_id = _new_id()
+        reserved_ids.add(child_id)
+        created_ids.append(child_id)
+        return child_id
+
+    def normalize(raw: dict[str, Any], *, forced_id: str | None = None, forced_type: str | None = None) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            raise CommandError(-32602, "children 中的每个节点必须是对象")
+        raw = dict(raw)
+        child_type = forced_type or raw.pop("type", "Frame")
+        if child_type not in allowed_types:
+            raise CommandError(-32602, f"未知子节点类型: {child_type}")
+        requested_id = forced_id or raw.pop("id", None)
+        child_id = reserve_id(requested_id)
+        raw_children = raw.pop("children", []) or []
+        data = {key: value for key, value in raw.items() if key in CREATE_FIELDS}
+        data.update({
+            "id": child_id,
+            "type": child_type,
+            "name": data.get("name") or child_type,
+            "children": [normalize(child) for child in raw_children],
+        })
+        if child_type in {"Text", "RichText"}:
+            data.setdefault("content", "")
+            data.setdefault("style", {"text": TextStyle().model_dump()})
+        return data
+
+    data = normalize(props, forced_id=node_id, forced_type=node_type)
+    try:
+        new_node = Node.model_validate(data)
+    except ValueError as exc:
+        raise CommandError(-32602, f"节点数据无效: {exc}") from exc
+    _validate_external_node_tree(new_node)
 
     def mutate(tree: NodeTree):
-        new_node = Node.model_validate(data)
         parent_node = tree.get(parent.id)
-        parent_node.children.append(new_node)
+        parent_node.children.append(new_node.model_copy(deep=True))
 
     store.apply(mutate)
-    return {"nodeId": node_id, "version": store.version}
+    return {"nodeId": data["id"], "createdNodeIds": created_ids, "version": store.version}
 
 
 @_register("node.update")
 def _update(store: Store, params: dict) -> dict:
     node_id = params["nodeId"]
-    if not store.get(node_id):
+    source_node = store.get(node_id)
+    if not source_node:
         raise CommandError(-32602, f"节点不存在: {node_id}")
     props = params.get("props") or {}
+    if not isinstance(props, dict):
+        raise CommandError(-32602, "props 必须是对象")
+
+    try:
+        candidate = source_node.model_copy(deep=True)
+        _apply_dot_paths(candidate, props)
+        candidate = Node.model_validate(candidate.model_dump())
+    except (TypeError, ValueError) as exc:
+        raise CommandError(-32602, f"节点更新无效: {exc}") from exc
+    _validate_external_node_tree(candidate)
 
     def mutate(tree: NodeTree):
-        node = tree.get(node_id)
-        _apply_dot_paths(node, props)
+        replacement = candidate.model_copy(deep=True)
+        if tree.root.id == node_id:
+            tree.root = replacement
+            return
+        parent_hit = _find_parent(tree.root, node_id)
+        if not parent_hit:
+            raise CommandError(-32602, f"节点不存在: {node_id}")
+        parent, index = parent_hit
+        parent.children[index] = replacement
 
     version = store.apply(mutate)
     return {"nodeId": node_id, "version": version}
@@ -257,12 +666,15 @@ def _insert_image(store: Store, params: dict) -> dict:
     parent = store.get(params.get("parentId") or store.tree.root.id)
     if not parent:
         raise CommandError(-32602, "父节点不存在")
+    data_url = params.get("dataUrl")
+    if not _is_safe_image_url(data_url):
+        raise CommandError(-32602, "图片地址必须是公开 http(s) URL 或受限大小的 image data URL")
     node_id = params.get("nodeId") or _new_id("img")
     w = float(params.get("width", 300))
     h = float(params.get("height", 200))
 
     def mutate(tree: NodeTree):
-        img = Node(id=node_id, type="Image", name="Image", src=params["dataUrl"],
+        img = Node(id=node_id, type="Image", name="Image", src=data_url,
                    frame={"x": 0, "y": 0, "width": w, "height": h})
         tree.get(parent.id).children.append(img)
 
@@ -293,6 +705,106 @@ def _remap_colors(node: Node, colors: dict[str, str]) -> None:
         _remap_colors(c, colors)
 
 
+@_register("design.brief.get")
+def _get_design_brief(store: Store, params: dict) -> dict:
+    return {"brief": store.tree.designBrief.model_dump()}
+
+
+@_register("design.brief.set")
+def _set_design_brief(store: Store, params: dict) -> dict:
+    raw_brief = params.get("brief")
+    if not isinstance(raw_brief, dict):
+        raise CommandError(-32602, "brief 必须是对象")
+    try:
+        brief = DesignBrief.model_validate(raw_brief)
+    except ValueError as exc:
+        raise CommandError(-32602, f"DesignBrief 无效: {exc}") from exc
+
+    version = store.apply(lambda tree: setattr(tree, "designBrief", brief))
+    return {"brief": brief.model_dump(), "version": version}
+
+
+def _find_collection(store: Store, collection_id_or_name: str) -> CMSCollection | None:
+    return next((
+        collection for collection in store.tree.collections
+        if collection.id == collection_id_or_name or collection.name == collection_id_or_name
+    ), None)
+
+
+@_register("cms.collection.list")
+def _list_collections(store: Store, params: dict) -> dict:
+    return {"collections": [collection.model_dump() for collection in store.tree.collections]}
+
+
+@_register("cms.collection.upsert")
+def _upsert_collection(store: Store, params: dict) -> dict:
+    collection_id = params.get("collectionId") or _new_id("collection")
+    name = str(params.get("name") or "").strip()
+    if not name:
+        raise CommandError(-32602, "CMS collection name 不能为空")
+    raw_variables = params.get("variables") or []
+    if not isinstance(raw_variables, list):
+        raise CommandError(-32602, "variables 必须是数组")
+    try:
+        variables = [CollectionVariable.model_validate(variable) for variable in raw_variables]
+    except ValueError as exc:
+        raise CommandError(-32602, f"CMS variables 无效: {exc}") from exc
+    variable_ids = [variable.id for variable in variables]
+    if len(variable_ids) != len(set(variable_ids)):
+        raise CommandError(-32602, "CMS variable id 不能重复")
+
+    def mutate(tree: NodeTree) -> None:
+        existing = next((item for item in tree.collections if item.id == collection_id), None)
+        if existing:
+            existing.name = name
+            existing.variables = [variable.model_copy(deep=True) for variable in variables]
+        else:
+            tree.collections.append(CMSCollection(
+                id=collection_id,
+                name=name,
+                variables=[variable.model_copy(deep=True) for variable in variables],
+            ))
+
+    version = store.apply(mutate)
+    return {"collectionId": collection_id, "name": name, "version": version}
+
+
+@_register("cms.item.upsert")
+def _upsert_collection_item(store: Store, params: dict) -> dict:
+    collection_ref = str(params.get("collection") or "")
+    collection = _find_collection(store, collection_ref)
+    if collection is None:
+        raise CommandError(-32602, f"CMS collection 不存在: {collection_ref}")
+    item_id = params.get("itemId") or _new_id("item")
+    values = params.get("values") or {}
+    if not isinstance(values, dict):
+        raise CommandError(-32602, "values 必须是对象")
+    allowed_variables = {variable.id for variable in collection.variables}
+    unknown = sorted(set(values) - allowed_variables)
+    if unknown:
+        raise CommandError(-32602, f"CMS values 包含未知 variable id: {', '.join(unknown)}")
+    try:
+        candidate = CollectionItem(
+            id=item_id,
+            slug=str(params.get("slug") or ""),
+            values=values,
+        )
+    except ValueError as exc:
+        raise CommandError(-32602, f"CMS item 无效: {exc}") from exc
+
+    def mutate(tree: NodeTree) -> None:
+        target = next(item for item in tree.collections if item.id == collection.id)
+        for index, existing in enumerate(target.items):
+            if existing.id == item_id:
+                target.items[index] = candidate.model_copy(deep=True)
+                break
+        else:
+            target.items.append(candidate.model_copy(deep=True))
+
+    version = store.apply(mutate)
+    return {"collectionId": collection.id, "itemId": item_id, "version": version}
+
+
 @_register("component.insert")
 def _insert_component(store: Store, params: dict) -> dict:
     from .components import COMPONENTS
@@ -303,26 +815,77 @@ def _insert_component(store: Store, params: dict) -> dict:
     if not parent:
         raise CommandError(-32602, "父节点不存在")
     node_id = params.get("nodeId") or _new_id(params["componentId"])
+    root_props = params.get("props") or {}
+    slot_overrides = params.get("slots") or {}
+    tokens = params.get("tokens") or {}
+    if not all(isinstance(value, dict) for value in (root_props, slot_overrides, tokens)):
+        raise CommandError(-32602, "props、slots 与 tokens 必须是对象")
+    if comp.get("requiresSource") and not str(params.get("evidenceSource", "")).strip():
+        raise CommandError(-32602, "该证据型组件需要 evidenceSource,无真实来源时请不要插入")
 
-    def reid(n: Node) -> Node:
+    source = comp["node"].model_copy(deep=True)
+    semantic_defaults = {
+        "action": "#242424",
+        "ink": "#1C1C1C",
+        "muted": "#5C5C5C",
+        "paper": "#FFFFFF",
+        "surface": "#F1F1F1",
+        "border": "#D8D8D8",
+    }
+    color_map = {
+        default: tokens[name]
+        for name, default in semantic_defaults.items()
+        if isinstance(tokens.get(name), str) and tokens[name]
+    }
+
+    def configure(n: Node) -> None:
+        override = slot_overrides.get(n.id) or slot_overrides.get(n.name)
+        if override:
+            _apply_dot_paths(n, override)
+        for fill in n.style.fills:
+            if fill.color in color_map:
+                fill.color = color_map[fill.color]
+        if n.style.borderColor in color_map:
+            n.style.borderColor = color_map[n.style.borderColor]
+        if n.style.text:
+            if n.style.text.color in color_map:
+                n.style.text.color = color_map[n.style.text.color]
+            if isinstance(tokens.get("fontFamily"), str) and tokens["fontFamily"]:
+                n.style.text.fontFamily = tokens["fontFamily"]
+        if isinstance(tokens.get("radius"), (int, float)) and n.style.borderRadius:
+            n.style.borderRadius = float(tokens["radius"])
+        for child in n.children:
+            configure(child)
+
+    configure(source)
+    if root_props:
+        _apply_dot_paths(source, root_props)
+
+    slot_ids: dict[str, str] = {}
+
+    def reid(n: Node, *, is_root: bool = False) -> Node:
+        new_id = node_id if is_root else _new_id("node")
+        slot_ids[n.id] = new_id
+        slot_ids[n.name] = new_id
         return Node.model_validate({
             **n.model_dump(),
-            "id": _new_id("node"),
+            "id": new_id,
             "children": [reid(c) for c in n.children],
         })
 
     def mutate(tree: NodeTree):
-        inst = Node.model_validate({
-            **comp["node"].model_dump(),
-            "id": node_id,
-            "type": "Component",
-            "componentId": params["componentId"],
-            "children": [reid(c) for c in comp["node"].children],
-        })
+        inst = reid(source, is_root=True)
+        inst.type = "ComponentInstance"
+        inst.componentId = params["componentId"]
         tree.get(parent.id).children.append(inst)
 
     store.apply(mutate)
-    return {"nodeId": node_id, "version": store.version}
+    return {
+        "nodeId": node_id,
+        "slots": slot_ids,
+        "evidenceSource": params.get("evidenceSource"),
+        "version": store.version,
+    }
 
 
 @_register("component.list")
@@ -466,8 +1029,43 @@ def _set_breakpoint(store: Store, params: dict) -> dict:
     bid = params["breakpointId"]
     if not any(b.id == bid for b in store.tree.breakpoints):
         raise CommandError(-32602, f"断点不存在: {bid}")
+    if store.tree.activeBreakpoint == bid:
+        return {"breakpointId": bid, "version": store.version}
     version = store.apply(lambda tree: setattr(tree, "activeBreakpoint", bid))
     return {"breakpointId": bid, "version": version}
+
+
+@_register("breakpoint.override.set")
+def _set_breakpoint_override(store: Store, params: dict) -> dict:
+    breakpoint_id = params["breakpointId"]
+    node_id = params["nodeId"]
+    props = params.get("props")
+    if not isinstance(props, dict) or not props:
+        raise CommandError(-32602, "props 必须是非空对象")
+    if not any(bp.id == breakpoint_id for bp in store.tree.breakpoints):
+        raise CommandError(-32602, f"断点不存在: {breakpoint_id}")
+    if not store.get(node_id):
+        raise CommandError(-32602, f"节点不存在: {node_id}")
+
+    # Desktop is the canonical base tree. Treat a desktop override as a normal
+    # node update so the Inspector can never be masked by a stale override.
+    if breakpoint_id == "desktop":
+        version = store.apply(lambda tree: _apply_dot_paths(tree.get(node_id), props))
+        return {"breakpointId": breakpoint_id, "nodeId": node_id, "props": props, "version": version}
+
+    def mutate(tree: NodeTree) -> None:
+        breakpoint = next(bp for bp in tree.breakpoints if bp.id == breakpoint_id)
+        current = breakpoint.overrides.setdefault(node_id, {})
+        for key, value in props.items():
+            if value is None:
+                current.pop(key, None)
+            else:
+                current[key] = value
+        if not current:
+            breakpoint.overrides.pop(node_id, None)
+
+    version = store.apply(mutate)
+    return {"breakpointId": breakpoint_id, "nodeId": node_id, "props": props, "version": version}
 
 
 # ---------------------------------------------------------------- 图标

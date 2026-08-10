@@ -6,12 +6,11 @@ interface CompInfo { id: string; name: string; description: string; }
 interface Props {
   clientCommand: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   selectedId: string | null;
-  onRefresh: () => void;
   /** 填满父容器(用于右侧面板 Tab);默认底部横条 */
   fill?: boolean;
 }
 
-export function ComponentsPanel({ clientCommand, selectedId, onRefresh, fill }: Props) {
+export function ComponentsPanel({ clientCommand, selectedId, fill }: Props) {
   const [comps, setComps] = useState<CompInfo[]>([]);
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
@@ -25,7 +24,6 @@ export function ComponentsPanel({ clientCommand, selectedId, onRefresh, fill }: 
 
   const insert = async (cid: string) => {
     await clientCommand("component.insert", { componentId: cid });
-    onRefresh();
   };
 
   const promote = async () => {

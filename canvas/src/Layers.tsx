@@ -9,6 +9,19 @@ const ICON: Record<string, string> = {
   Image: "◫",
   Vector: "✧",
   Component: "◈",
+  ComponentInstance: "◈",
+  Shape: "◇",
+  Video: "▶",
+  Embed: "↗",
+  Link: "⌁",
+  RichText: "T",
+  FormPlainTextInput: "▤",
+  FormTextArea: "▤",
+  FormCheckbox: "☑",
+  FormRadio: "◉",
+  FormSelect: "⌄",
+  FixedOverlay: "▣",
+  RelativeOverlay: "▱",
 };
 
 interface Props {

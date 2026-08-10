@@ -91,7 +91,7 @@
       "type": "object"
     },
     "Breakpoint": {
-      "description": "响应式断点 (挂在根节点):切换时把整棵树缩放到目标宽度。",
+      "description": "Responsive target with sparse per-node dot-path overrides.",
       "properties": {
         "id": {
           "title": "Id",
@@ -109,6 +109,36 @@
           "default": "px",
           "title": "Unit",
           "type": "string"
+        },
+        "overrides": {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Overrides",
+          "type": "object"
+        },
+        "isPrimary": {
+          "default": false,
+          "title": "Isprimary",
+          "type": "boolean"
+        },
+        "isReplica": {
+          "default": false,
+          "title": "Isreplica",
+          "type": "boolean"
+        },
+        "originalId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Originalid"
         }
       },
       "required": [
@@ -117,6 +147,38 @@
         "width"
       ],
       "title": "Breakpoint",
+      "type": "object"
+    },
+    "CMSCollection": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "variables": {
+          "items": {
+            "$ref": "#/$defs/CollectionVariable"
+          },
+          "title": "Variables",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/CollectionItem"
+          },
+          "title": "Items",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "CMSCollection",
       "type": "object"
     },
     "CSSFilters": {
@@ -185,6 +247,60 @@
       "title": "CodeOverride",
       "type": "object"
     },
+    "CollectionItem": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "slug": {
+          "default": "",
+          "title": "Slug",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": true,
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "CollectionItem",
+      "type": "object"
+    },
+    "CollectionVariable": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "default": "string",
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "image",
+            "richtext",
+            "link"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "CollectionVariable",
+      "type": "object"
+    },
     "Constraints": {
       "description": "节点在其父布局中的伸缩规则 (对应 Figma layoutGrow/layoutAlign)。",
       "properties": {
@@ -227,6 +343,88 @@
         }
       },
       "title": "Corners",
+      "type": "object"
+    },
+    "DesignBrief": {
+      "additionalProperties": true,
+      "description": "Persistent product and visual direction for design-agent decisions.\n\nThe explicit fields cover the stable context used by the agent. Extra fields\nare retained so project files remain forward-compatible as the brief evolves.",
+      "properties": {
+        "objective": {
+          "default": "",
+          "title": "Objective",
+          "type": "string"
+        },
+        "audience": {
+          "default": "",
+          "title": "Audience",
+          "type": "string"
+        },
+        "brand": {
+          "default": "",
+          "title": "Brand",
+          "type": "string"
+        },
+        "pageType": {
+          "default": "",
+          "title": "Pagetype",
+          "type": "string"
+        },
+        "visualDirection": {
+          "default": "",
+          "title": "Visualdirection",
+          "type": "string"
+        },
+        "density": {
+          "default": "balanced",
+          "title": "Density",
+          "type": "string"
+        },
+        "motionLevel": {
+          "default": "subtle",
+          "title": "Motionlevel",
+          "type": "string"
+        },
+        "contentTone": {
+          "default": "",
+          "title": "Contenttone",
+          "type": "string"
+        },
+        "references": {
+          "items": {},
+          "title": "References",
+          "type": "array"
+        },
+        "referenceImages": {
+          "items": {},
+          "title": "Referenceimages",
+          "type": "array"
+        },
+        "goals": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Goals",
+          "type": "array"
+        },
+        "constraints": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Constraints",
+          "type": "array"
+        },
+        "notes": {
+          "default": "",
+          "title": "Notes",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        }
+      },
+      "title": "DesignBrief",
       "type": "object"
     },
     "Fill": {
@@ -500,7 +698,20 @@
             "Image",
             "Vector",
             "Component",
-            "Icon"
+            "Icon",
+            "ComponentInstance",
+            "Shape",
+            "Video",
+            "Embed",
+            "Link",
+            "RichText",
+            "FormPlainTextInput",
+            "FormTextArea",
+            "FormCheckbox",
+            "FormRadio",
+            "FormSelect",
+            "FixedOverlay",
+            "RelativeOverlay"
           ],
           "title": "Type",
           "type": "string"
@@ -509,6 +720,66 @@
           "default": "Frame",
           "title": "Name",
           "type": "string"
+        },
+        "htmlTag": {
+          "anyOf": [
+            {
+              "enum": [
+                "div",
+                "section",
+                "header",
+                "footer",
+                "main",
+                "nav",
+                "article",
+                "aside",
+                "form",
+                "button",
+                "label",
+                "figure",
+                "figcaption",
+                "span",
+                "p",
+                "h1",
+                "h2",
+                "h3",
+                "h4",
+                "h5",
+                "h6",
+                "a"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Htmltag"
+        },
+        "semanticRole": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Semanticrole"
+        },
+        "ariaLabel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arialabel"
         },
         "frame": {
           "$ref": "#/$defs/Rect"
@@ -526,6 +797,11 @@
           "default": "",
           "title": "Content",
           "type": "string"
+        },
+        "visible": {
+          "default": true,
+          "title": "Visible",
+          "type": "boolean"
         },
         "fontVariationSettings": {
           "additionalProperties": {
@@ -545,6 +821,330 @@
           ],
           "default": null,
           "title": "Src"
+        },
+        "altText": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Alttext"
+        },
+        "objectFit": {
+          "default": "cover",
+          "enum": [
+            "cover",
+            "contain",
+            "fill",
+            "none",
+            "scale-down"
+          ],
+          "title": "Objectfit",
+          "type": "string"
+        },
+        "objectPosition": {
+          "default": "50% 50%",
+          "title": "Objectposition",
+          "type": "string"
+        },
+        "fillImagePositionX": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillimagepositionx"
+        },
+        "fillImagePositionY": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fillimagepositiony"
+        },
+        "shape": {
+          "default": "rectangle",
+          "enum": [
+            "rectangle",
+            "ellipse",
+            "triangle",
+            "line"
+          ],
+          "title": "Shape",
+          "type": "string"
+        },
+        "href": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Href"
+        },
+        "target": {
+          "default": "_self",
+          "enum": [
+            "_self",
+            "_blank",
+            "_parent",
+            "_top"
+          ],
+          "title": "Target",
+          "type": "string"
+        },
+        "poster": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Poster"
+        },
+        "controls": {
+          "default": false,
+          "title": "Controls",
+          "type": "boolean"
+        },
+        "autoplay": {
+          "default": false,
+          "title": "Autoplay",
+          "type": "boolean"
+        },
+        "loop": {
+          "default": false,
+          "title": "Loop",
+          "type": "boolean"
+        },
+        "muted": {
+          "default": true,
+          "title": "Muted",
+          "type": "boolean"
+        },
+        "playsInline": {
+          "default": true,
+          "title": "Playsinline",
+          "type": "boolean"
+        },
+        "formInputName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forminputname"
+        },
+        "formTextInputType": {
+          "default": "text",
+          "enum": [
+            "text",
+            "email",
+            "password",
+            "tel",
+            "url",
+            "number",
+            "search"
+          ],
+          "title": "Formtextinputtype",
+          "type": "string"
+        },
+        "formInputRequired": {
+          "default": false,
+          "title": "Forminputrequired",
+          "type": "boolean"
+        },
+        "formInputPlaceholder": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forminputplaceholder"
+        },
+        "formInputValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forminputvalue"
+        },
+        "formInputOptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Forminputoptions",
+          "type": "array"
+        },
+        "formSubmitButtonId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Formsubmitbuttonid"
+        },
+        "backdrop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverlayBackdrop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "floatingPlacement": {
+          "default": "bottom",
+          "enum": [
+            "top",
+            "right",
+            "bottom",
+            "left"
+          ],
+          "title": "Floatingplacement",
+          "type": "string"
+        },
+        "floatingAlignment": {
+          "default": "start",
+          "enum": [
+            "start",
+            "center",
+            "end"
+          ],
+          "title": "Floatingalignment",
+          "type": "string"
+        },
+        "floatingOffsetX": {
+          "default": 0.0,
+          "title": "Floatingoffsetx",
+          "type": "number"
+        },
+        "floatingOffsetY": {
+          "default": 0.0,
+          "title": "Floatingoffsety",
+          "type": "number"
+        },
+        "floatingCollisionDetection": {
+          "default": true,
+          "title": "Floatingcollisiondetection",
+          "type": "boolean"
+        },
+        "floatingCollisionPadding": {
+          "default": 16.0,
+          "title": "Floatingcollisionpadding",
+          "type": "number"
+        },
+        "onTap": {
+          "items": {
+            "$ref": "#/$defs/TapAction"
+          },
+          "title": "Ontap",
+          "type": "array"
+        },
+        "collectionList": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Collectionlist"
+        },
+        "dataBinding": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Databinding"
+        },
+        "scopeId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scopeid"
+        },
+        "groundNodeId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Groundnodeid"
+        },
+        "originalId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Originalid"
+        },
+        "isReplica": {
+          "default": false,
+          "title": "Isreplica",
+          "type": "boolean"
         },
         "componentId": {
           "anyOf": [
@@ -624,6 +1224,37 @@
         "type"
       ],
       "title": "Node",
+      "type": "object"
+    },
+    "OverlayBackdrop": {
+      "properties": {
+        "fill": {
+          "default": "rgba(0,0,0,0.6)",
+          "title": "Fill",
+          "type": "string"
+        },
+        "dismissible": {
+          "default": true,
+          "title": "Dismissible",
+          "type": "boolean"
+        },
+        "blockScroll": {
+          "default": true,
+          "title": "Blockscroll",
+          "type": "boolean"
+        },
+        "enter": {
+          "default": "",
+          "title": "Enter",
+          "type": "string"
+        },
+        "exit": {
+          "default": "",
+          "title": "Exit",
+          "type": "string"
+        }
+      },
+      "title": "OverlayBackdrop",
       "type": "object"
     },
     "Padding": {
@@ -973,10 +1604,48 @@
       "title": "Style",
       "type": "object"
     },
+    "TapAction": {
+      "properties": {
+        "action": {
+          "enum": [
+            "SHOW_OVERLAY",
+            "DISMISS_OVERLAY"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "controls": {
+          "$ref": "#/$defs/TapActionControls"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "TapAction",
+      "type": "object"
+    },
+    "TapActionControls": {
+      "properties": {
+        "overlay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Overlay"
+        }
+      },
+      "title": "TapActionControls",
+      "type": "object"
+    },
     "TextStyle": {
       "properties": {
         "fontFamily": {
-          "default": "Inter",
+          "default": "system-ui",
           "title": "Fontfamily",
           "type": "string"
         },
@@ -1218,6 +1887,16 @@
       "default": "desktop",
       "title": "Activebreakpoint",
       "type": "string"
+    },
+    "designBrief": {
+      "$ref": "#/$defs/DesignBrief"
+    },
+    "collections": {
+      "items": {
+        "$ref": "#/$defs/CMSCollection"
+      },
+      "title": "Collections",
+      "type": "array"
     }
   },
   "required": [

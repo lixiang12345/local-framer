@@ -7,11 +7,23 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ---------------------------------------------------------------- 基础类型
 
-NodeType = Literal["Frame", "Stack", "Text", "Image", "Vector", "Component", "Icon"]
+# Framer 的基础图层原语。Frame/Stack/Text/Image 保持旧协议兼容，
+# Shape/Video/Embed/Link 提供常用的语义层类型。
+NodeType = Literal[
+    "Frame", "Stack", "Text", "Image", "Vector", "Component", "Icon",
+    "ComponentInstance", "Shape", "Video", "Embed", "Link",
+    "RichText", "FormPlainTextInput", "FormTextArea", "FormCheckbox",
+    "FormRadio", "FormSelect", "FixedOverlay", "RelativeOverlay",
+]
+SemanticTag = Literal[
+    "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "form", "button", "label", "figure", "figcaption", "span", "p",
+    "h1", "h2", "h3", "h4", "h5", "h6", "a",
+]
 Align = Literal["start", "center", "end", "stretch"]
 Direction = Literal["horizontal", "vertical", "grid", "none"]
 
@@ -27,8 +39,8 @@ class Rect(BaseModel):
     maxWidth: Optional[float] = None     # CSS max-width
     minHeight: Optional[float] = None    # CSS min-height
     maxHeight: Optional[float] = None    # CSS max-height
-    widthUnit: str = "px"                # px | vw | % | auto
-    heightUnit: str = "px"               # px | vh | % | auto
+    widthUnit: str = "px"                # px | vw | % | auto | hug | fill
+    heightUnit: str = "px"               # px | vh | % | auto | hug | fill
 
     def as_dict(self) -> dict[str, float]:
         return self.model_dump()
@@ -175,7 +187,7 @@ class Layout(BaseModel):
 
 
 class TextStyle(BaseModel):
-    fontFamily: str = "Inter"
+    fontFamily: str = "system-ui"
     fontSize: float = 16.0
     fontWeight: int | str = 400
     lineHeight: Optional[float] = None
@@ -303,12 +315,18 @@ class Variant(BaseModel):
 
 
 class Breakpoint(BaseModel):
-    """响应式断点 (挂在根节点):切换时把整棵树缩放到目标宽度。"""
+    """Responsive target with sparse per-node dot-path overrides."""
 
     id: str
     name: str
     width: float
     unit: str = "px"
+    overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # Framer-style inheritance metadata. Existing projects without these fields
+    # remain valid; desktop is still the canonical breakpoint in NodeTree.
+    isPrimary: bool = False
+    isReplica: bool = False
+    originalId: Optional[str] = None
 
 
 class TriggerCondition(BaseModel):
@@ -339,22 +357,90 @@ class CodeOverride(BaseModel):
     triggers: list[TriggerCondition] = Field(default_factory=list)
 
 
+class OverlayBackdrop(BaseModel):
+    fill: str = "rgba(0,0,0,0.6)"
+    dismissible: bool = True
+    blockScroll: bool = True
+    enter: str = ""
+    exit: str = ""
+
+
+class TapActionControls(BaseModel):
+    overlay: Optional[str] = None
+
+
+class TapAction(BaseModel):
+    action: Literal["SHOW_OVERLAY", "DISMISS_OVERLAY"]
+    controls: TapActionControls = Field(default_factory=TapActionControls)
+
+
 class Node(BaseModel):
     """画布节点。一个节点 = 一个设计原语。"""
 
     id: str
     type: NodeType
     name: str = "Frame"
+    # Semantic HTML is a capability of a visual node, not a new node type.
+    # Stack/Text/Link remain accepted as legacy aliases in the protocol.
+    htmlTag: Optional[SemanticTag] = None
+    semanticRole: Optional[str] = None
+    ariaLabel: Optional[str] = None
     frame: Rect = Field(default_factory=Rect)
     layout: Layout = Field(default_factory=Layout)
     style: Style = Field(default_factory=Style)
     constraints: Constraints = Field(default_factory=Constraints)
     # Text 内容
     content: str = ""
+    # Responsive presentation controls. Breakpoint overrides can change these.
+    visible: bool = True
     # Variable font axes: e.g. {"wght": 700, "wdth": 80, "slnt": -5}
     fontVariationSettings: dict[str, float] = Field(default_factory=dict)
     # Image/Vector 资源 (dataUrl 或 path)
     src: Optional[str] = None
+    altText: Optional[str] = None
+    objectFit: Literal["cover", "contain", "fill", "none", "scale-down"] = "cover"
+    objectPosition: str = "50% 50%"
+    fillImagePositionX: Optional[str] = None
+    fillImagePositionY: Optional[str] = None
+    # Shape / Link / Video / Embed 专用资源与行为字段。字段放在 Node 上
+    # 是为了让 breakpoint/variant 的点路径覆盖保持统一。
+    shape: Literal["rectangle", "ellipse", "triangle", "line"] = "rectangle"
+    href: Optional[str] = None
+    target: Literal["_self", "_blank", "_parent", "_top"] = "_self"
+    poster: Optional[str] = None
+    controls: bool = False
+    autoplay: bool = False
+    loop: bool = False
+    muted: bool = True
+    playsInline: bool = True
+    # Form controls use native HTML behavior in the renderer. The containing
+    # Frame carries htmlTag="form" and points at its submit instance by id.
+    formInputName: Optional[str] = None
+    formTextInputType: Literal[
+        "text", "email", "password", "tel", "url", "number", "search",
+    ] = "text"
+    formInputRequired: bool = False
+    formInputPlaceholder: Optional[str] = None
+    formInputValue: Optional[str] = None
+    formInputOptions: list[str] = Field(default_factory=list)
+    formSubmitButtonId: Optional[str] = None
+    # Overlay behavior mirrors Framer's public Fixed/Relative overlay fields.
+    backdrop: Optional[OverlayBackdrop] = None
+    floatingPlacement: Literal["top", "right", "bottom", "left"] = "bottom"
+    floatingAlignment: Literal["start", "center", "end"] = "start"
+    floatingOffsetX: float = 0.0
+    floatingOffsetY: float = 0.0
+    floatingCollisionDetection: bool = True
+    floatingCollisionPadding: float = 16.0
+    onTap: list[TapAction] = Field(default_factory=list)
+    # Optional behavior/data traits. A trait does not change the layout primitive.
+    collectionList: Optional[dict[str, Any]] = None
+    dataBinding: Optional[dict[str, Any]] = None
+    # Compound descendants / scope metadata used by responsive and component views.
+    scopeId: Optional[str] = None
+    groundNodeId: Optional[str] = None
+    originalId: Optional[str] = None
+    isReplica: bool = False
     # Component 引用
     componentId: Optional[str] = None
     # Component instance overrides — per-nodeId property overrides on component children
@@ -370,6 +456,12 @@ class Node(BaseModel):
     codeOverride: Optional[CodeOverride] = None
     children: list[Node] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _overlay_defaults(self) -> Node:
+        if self.type == "FixedOverlay" and self.backdrop is None:
+            self.backdrop = OverlayBackdrop()
+        return self
+
     def get(self, node_id: str) -> Optional[Node]:
         if self.id == node_id:
             return self
@@ -383,6 +475,50 @@ class Node(BaseModel):
         return 1 + sum(c.count() for c in self.children)
 
 
+class DesignBrief(BaseModel):
+    """Persistent product and visual direction for design-agent decisions.
+
+    The explicit fields cover the stable context used by the agent. Extra fields
+    are retained so project files remain forward-compatible as the brief evolves.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    objective: str = ""
+    audience: str = ""
+    brand: str = ""
+    pageType: str = ""
+    visualDirection: str = ""
+    density: str = "balanced"
+    motionLevel: str = "subtle"
+    contentTone: str = ""
+    references: list[Any] = Field(default_factory=list)
+    referenceImages: list[Any] = Field(default_factory=list)
+    goals: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+    notes: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class CollectionVariable(BaseModel):
+    id: str
+    name: str
+    type: Literal["string", "number", "boolean", "image", "richtext", "link"] = "string"
+
+
+class CollectionItem(BaseModel):
+    id: str
+    slug: str = ""
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class CMSCollection(BaseModel):
+    id: str
+    name: str
+    variables: list[CollectionVariable] = Field(default_factory=list)
+    items: list[CollectionItem] = Field(default_factory=list)
+
+
 class NodeTree(BaseModel):
     """画布完整状态:一棵根节点树。root 是一个 Frame。"""
 
@@ -390,6 +526,28 @@ class NodeTree(BaseModel):
     version: int = 0
     breakpoints: list[Breakpoint] = Field(default_factory=list)
     activeBreakpoint: str = "desktop"
+    designBrief: DesignBrief = Field(default_factory=DesignBrief)
+    collections: list[CMSCollection] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _normalize_breakpoint_roles(self) -> NodeTree:
+        """Migrate legacy breakpoint lists to an explicit Primary/Replica model."""
+        if not self.breakpoints:
+            return self
+        primary = next((bp for bp in self.breakpoints if bp.isPrimary), None)
+        if primary is None:
+            primary = next((bp for bp in self.breakpoints if bp.id == "desktop"), self.breakpoints[0])
+            primary.isPrimary = True
+        for breakpoint in self.breakpoints:
+            if breakpoint is primary:
+                breakpoint.isPrimary = True
+                breakpoint.isReplica = False
+                breakpoint.originalId = None
+                continue
+            breakpoint.isPrimary = False
+            breakpoint.isReplica = True
+            breakpoint.originalId = breakpoint.originalId or primary.id
+        return self
 
     def get(self, node_id: str) -> Optional[Node]:
         return self.root.get(node_id)

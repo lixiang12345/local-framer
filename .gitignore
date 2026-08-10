@@ -6,6 +6,7 @@ node_modules
 dist
 .DS_Store
 .env
+.local-framer/
 *.egg-info
 
 # 构建缓存 / 测试产物

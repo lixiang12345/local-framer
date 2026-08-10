@@ -11,7 +11,7 @@
 ┌─────────────────────────┐   WebSocket (JSON-RPC 2.0)   ┌──────────────────────────┐
 │  canvas/   React 画布    │ ◄──────────────────────────► │  server/   FastAPI 后端   │
 │  - 节点树渲染 (renderer)  │        tree.snapshot /       │  - 协议执行 (protocol.py) │
-│  - 属性面板 (Inspector)   │        agent.* 事件           │  - Agent 对话循环         │
+│  - 属性面板 (Inspector)   │ tree.delta / agent.* 事件     │  - Agent 对话循环         │
 │  - Agent 对话面板         │                              │  - 状态管理 (store.py)    │
 └─────────────────────────┘                              └──────────────────────────┘
 ```
@@ -30,7 +30,7 @@ docker run -p 8178:8177 -e LOCAL_FRAMER_API_KEY=... -e LOCAL_FRAMER_BASE_URL=...
 - `LOCAL_FRAMER_API_KEY` — Agent 用的 API 密钥(必填)
 - `LOCAL_FRAMER_BASE_URL` — 可选,自定义 API 端点(代理网关,如 `https://api.krill-ai.net/codex/v1`)
 - `LF_MODEL` — 模型名,默认 `gpt-5.6-sol`。`gpt-*`/`o*` 走 OpenAI 格式通道(`/chat/completions`),其余走 Anthropic 通道(`/messages`)
-- `LF_REASONING_EFFORT` — 推理强度 `low|medium|high|xhigh`(OpenAI 通道,默认 `xhigh`)
+- `LF_REASONING_EFFORT` — 推理强度 `low|medium|high|xhigh`(OpenAI 通道,默认 `high`;深度设计评审时再使用 `xhigh`)
 - `LF_STATE` — 初始画布文件,默认空画布(`/app/canvas/state.empty.json`);加载 demo 用 `/app/canvas/state.json`
 
 ### 本地开发
@@ -52,36 +52,44 @@ npm run dev
 
 ### 节点模型
 
-一棵节点树即整个画布状态。根是 `Frame`,子节点可以是:
+一棵节点树即整个画布状态。根是 `Frame`。模型采用“视觉原语 + 能力 traits”而不是把每个 HTML 语义都做成独立节点类型:
 
 | 类型 | 说明 |
 |------|------|
 | `Frame` | 画布容器 |
-| `Stack` | 自动布局容器(flexbox / grid) |
-| `Text` | 文本节点 |
+| `Stack` | 旧协议兼容别名；新节点用 `Frame + layout.direction` 表达 Stack/Grid |
+| `Text` / `RichText` | 普通文本 / CMS 可绑定富文本 |
 | `Image` / `Vector` | 图片 / 矢量 |
-| `Component` | 组件实例(从组件库插入) |
+| `ComponentInstance` | 可通过 controls / variant 覆盖的组件实例 |
+| `Component` | 旧项目中的组件实例兼容类型 |
+| `Shape` / `Video` / `Embed` | 几何、视频和嵌入媒体原语 |
+| `Form*` | 原生文本、文本域、复选、单选与选择输入 |
+| `FixedOverlay` / `RelativeOverlay` | 模态与相对浮层 |
 | `Icon` | Lucide 图标(58 个内置) |
 
-节点属性分层:`frame`(几何)、`layout`(自动布局:direction / gap / padding / align / justify / wrap / position / aspectRatio)、`style`(fills / border / corners / shadows / filters / transform3D / clipPath / cursor / overflow …)、`text`(字体/颜色/装饰)、`constraints`(grow / stretch)。
+`section` / `nav` / `header` / `footer` / `button` / `form` / `label` 是 `htmlTag` 属性，不是新节点类型；`href` / `target` 是任意可视节点的链接能力，`Link` 只是旧协议别名。节点属性分层:`frame`(几何)、`layout`(自动布局:direction / gap / padding / align / justify / wrap / position / aspectRatio)、`style`(fills / border / corners / shadows / filters / transform3D / clipPath / cursor / overflow …)、`text`(字体/颜色/装饰)、`constraints`(grow / stretch)、语义与数据 traits(`htmlTag` / `semanticRole` / `ariaLabel` / `collectionList` / `dataBinding`)。
 
 ### Agent 协议
 
-画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 25 个方法(单一 schema 驱动):
+画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 35 个方法(单一 schema 驱动):
 
 ```
 node.create / node.update / node.delete / node.clone
 component.insert / component.list / component.create
 variant.set / variant.define / variant.list
 design.animate / design.interaction / design.applyTokens / design.askUser
-icon.list / icon.insert / assets.insertImage
+icon.list / icon.insert / assets.searchImages / assets.insertImage
 selection.set / selection.get / history.undo / history.redo
-canvas.get_tree / canvas.get_node
-breakpoint.list / breakpoint.set
+canvas.get_tree / canvas.get_node / canvas.apply_ops / canvas.audit / canvas.getLayout
+design.brief.get / design.brief.set
+cms.collection.list / cms.collection.upsert / cms.item.upsert
+breakpoint.list / breakpoint.set / breakpoint.override.set
 ```
 
 `node.update` 支持**点路径**(如 `"style.text.fontSize": 40`),可任意深度更新嵌套字段。
-服务端事件:`tree.snapshot` / `agent.text` / `agent.thinking` / `agent.activity` / `agent.tool` / `agent.askUser` / `agent.done` / `agent.error`。
+服务端事件:`tree.snapshot` / `tree.delta` / `agent.text` / `agent.thinking` / `agent.activity` / `agent.tool` / `agent.askUser` / `agent.done` / `agent.error`。初次握手、撤销重做与复杂批量变更使用完整快照；可确定的单节点变更使用带 `baseVersion` 的增量事件，漏包时前端自动拉取快照恢复。画布在渲染稳定后通过 `canvas.layout_report` 通知服务端真实 DOM 几何与 overflow。
+
+`canvas.getLayout` 读取最近一次浏览器测量结果,包含 `version` / `currentVersion` / `breakpointId` / `currentBreakpointId` / `stale` / `nodes` / `overflow` / `measuredAt`。测量采用约 220ms 尾沿 debounce,并在字体、图片、动画或容器尺寸稳定后重测;最多采集 1000 个节点,超出时返回 `truncated=true`。没有已连接画布、当前版本尚未上报或断点不匹配时,`stale=true`。
 
 ### 特性清单
 
@@ -89,10 +97,14 @@ breakpoint.list / breakpoint.set
 - **多层样式** — 多层 fills(含结构化渐变)、多层 shadows、四边独立 border、四角独立圆角
 - **动效** — 入场动画(fade/slide/scale/rotate,支持 spring / loop / scroll-trigger)、hover/tap 交互(shift/scale/opacity/glow)
 - **变体** — 节点多组属性覆盖,可切换生效
-- **组件库** — 内置 button/primary、button/secondary、card、navbar;可从画布提升新组件
+- **组件库** — 内置按钮、卡片、导航、split hero、feature mosaic、quote、footer 等 8 个设计 recipe;可从画布提升新组件
+- **表单与 Overlay** — 原生表单输入、提交实例、Fixed/Relative Overlay、遮罩关闭与滚动锁定
+- **CMS** — Collection / Variable / Item 数据契约、模板重复、RichText 与图片变量绑定
 - **Code Override** — 声明式事件+状态+条件,绑定 click / hover / scroll 交互逻辑
-- **响应式** — 断点切换,整树缩放到目标宽度
+- **响应式** — desktop/tablet/mobile 真实画布宽度 + 节点级属性覆盖,支持每个断点独立调整方向、间距、尺寸和字体
 - **设计令牌** — 全局颜色 / 字体 / 间距 / 圆角 / 阴影,一键主题化
+- **质量闭环** — 持久化 DesignBrief + 确定性审计(对比度、溢出、断点、媒体、ID、字体尺度) + 浏览器真实 DOM 布局反馈
+- **性能** — 变更 ID 级增量同步与结构共享、批量命令单次 clone/单次版本/单次撤销,rAF 拖拽与平移,拖拽时世界坐标缓存,浏览器原生 `content-visibility`,图片延迟解码
 
 ## 项目结构
 
@@ -115,6 +127,7 @@ breakpoint.list / breakpoint.set
 │   ├── tools.py       Agent 工具定义 + 系统提示词
 │   ├── store.py       状态机 (undo/redo/版本)
 │   ├── components.py  组件库
+│   ├── quality.py     确定性设计质量审计
 │   ├── icons.py       Lucide 图标
 │   └── layout.py      布局引擎 (Python 镜像,测试用)
 ├── schema/            protocol.json + nodes.json (单一 schema 源)
@@ -128,7 +141,7 @@ breakpoint.list / breakpoint.set
 三层契约严格一一对应,**schemata 由实现自动生成**,并有测试守卫防止漂移:
 
 - Python `models.py` ↔ TypeScript `types.ts` — 21 个模型字段级一致
-- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 25 方法一致
+- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 35 方法一致
 - `schema/nodes.json` — 由 `NodeTree.model_json_schema()` 生成
 
 重新生成 schema:
@@ -141,7 +154,8 @@ python3 -c "from src.local_framer.models import NodeTree; import json; json.dump
 运行测试:
 
 ```bash
-python3 -m pytest tests/test_m1.py tests/test_protocol.py
+.venv/bin/pytest -q tests
+cd canvas && npm test && npm run build
 ```
 
 ## 设计初衷

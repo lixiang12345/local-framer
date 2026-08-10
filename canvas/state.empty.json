@@ -121,6 +121,10 @@
     "children": []
   },
   "version": 0,
-  "breakpoints": [],
+  "breakpoints": [
+    { "id": "desktop", "name": "Desktop", "width": 1440.0, "unit": "px", "overrides": {} },
+    { "id": "tablet", "name": "Tablet", "width": 768.0, "unit": "px", "overrides": {} },
+    { "id": "mobile", "name": "Mobile", "width": 390.0, "unit": "px", "overrides": {} }
+  ],
   "activeBreakpoint": "desktop"
 }

@@ -80,7 +80,11 @@ def store():
 
 def _patch(streams):
     fake = FakeAnthropic(streams)
-    anthropic.AsyncAnthropic = lambda **kw: fake
+    def build_client(**kwargs):
+        fake.client_kwargs = kwargs
+        return fake
+
+    anthropic.AsyncAnthropic = build_client
     return fake
 
 
@@ -88,6 +92,7 @@ def test_agent_loop_executes_tools_and_finishes(store, monkeypatch):
     from server.main import _run_agent_turn_inner
 
     monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
     streams = [
         [  # 第一轮: design plan text + node.create 工具调用
             ev_text("Plan: create a single button with dark fill."),
@@ -122,11 +127,38 @@ def test_agent_loop_executes_tools_and_finishes(store, monkeypatch):
     tool_result_msg = messages[-1]
     assert tool_result_msg["role"] == "user"
     assert any(b.get("type") == "tool_result" for b in tool_result_msg["content"])
+    assert fake.client_kwargs["timeout"] > 0
+    assert fake.client_kwargs["max_retries"] == 0
 
 
-def test_agent_error_reports_without_crashing(store):
+def test_agent_streams_tool_command_errors_before_recovery(store, monkeypatch):
+    from server.main import _run_agent_turn_inner
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+    streams = [
+        [
+            ev_tool_start("node_update", 1),
+            ev_tool_json('{"nodeId":"missing","props":{"content":"x"}}', 1),
+        ],
+        [ev_text("Recovered after the invalid update.")],
+    ]
+    _patch(streams)
+    ws = FakeWS()
+
+    import asyncio
+    asyncio.run(_run_agent_turn_inner(store, ws, "update the missing node"))
+
+    error = next(event for event in ws.sent if event["event"] == "agent.toolError")
+    assert error["method"] == "node.update"
+    assert "不存在" in error["message"]
+    assert ws.sent[-1]["event"] == "agent.done"
+
+
+def test_agent_error_reports_without_crashing(store, monkeypatch):
     from server.main import run_agent_turn
 
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
     anthropic.AsyncAnthropic = lambda **kw: (_ for _ in ()).throw(
         anthropic.PermissionDeniedError("blocked"))
 
@@ -136,7 +168,401 @@ def test_agent_error_reports_without_crashing(store):
     assert any(s["event"] == "agent.error" for s in ws.sent)
 
 
+def test_openai_tool_messages_are_ordered_and_have_no_artificial_sleep(store, monkeypatch):
+    import openai
+    from server import main
+
+    def chunk(*, content=None, tool_calls=None, finish_reason=None):
+        delta = type("Delta", (), {
+            "content": content,
+            "reasoning_content": None,
+            "tool_calls": tool_calls or [],
+        })()
+        choice = type("Choice", (), {"finish_reason": finish_reason, "delta": delta})()
+        return type("Chunk", (), {"choices": [choice]})()
+
+    tool_call = type("ToolCall", (), {
+        "index": 0,
+        "id": "call_1",
+        "function": type("Function", (), {
+            "name": "node_create",
+            "arguments": '{"type":"Frame","nodeId":"fast-node"}',
+        })(),
+    })()
+
+    class FakeCompletions:
+        def __init__(self):
+            self.calls = []
+            self.streams = [
+                [chunk(tool_calls=[tool_call])],
+                [chunk(content="Done", finish_reason="stop")],
+            ]
+
+        async def create(self, **kwargs):
+            import copy
+            self.calls.append({**kwargs, "messages": copy.deepcopy(kwargs["messages"])})
+            return FakeStream(self.streams.pop(0))
+
+    completions = FakeCompletions()
+    fake_client = type("Client", (), {
+        "chat": type("Chat", (), {"completions": completions})(),
+    })()
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **kwargs: fake_client)
+
+    async def fail_sleep(*args, **kwargs):
+        raise AssertionError("agent tool execution must not wait on a fixed sleep")
+
+    monkeypatch.setattr(main.asyncio, "sleep", fail_sleep)
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    ws = FakeWS()
+
+    import asyncio
+    asyncio.run(main._run_agent_turn_openai(store, ws, "create quickly"))
+
+    second_turn = completions.calls[1]["messages"]
+    assert [message["role"] for message in second_turn[-2:]] == ["assistant", "tool"]
+    assert second_turn[-2]["tool_calls"][0]["id"] == "call_1"
+    assert second_turn[-1]["tool_call_id"] == "call_1"
+    assert store.get("fast-node") is not None
+
+
+def test_openai_create_stall_is_bounded_and_reported(store, monkeypatch):
+    import asyncio
+    import openai
+    from server import main
+
+    class HangingCompletions:
+        async def create(self, **kwargs):
+            await asyncio.Event().wait()
+
+    client_kwargs = {}
+    fake_client = type("Client", (), {
+        "chat": type("Chat", (), {"completions": HangingCompletions()})(),
+    })()
+
+    def build_client(**kwargs):
+        client_kwargs.update(kwargs)
+        return fake_client
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", build_client)
+    monkeypatch.setattr(main, "_MODEL_CREATE_TIMEOUT", 0.01)
+    monkeypatch.setattr(main, "_MODEL_ROUND_TIMEOUT", 1.0)
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "gpt-5.6-sol")
+    ws = FakeWS()
+
+    asyncio.run(main.run_agent_turn(store, ws, "create a page"))
+
+    assert client_kwargs["timeout"] > 0
+    assert client_kwargs["max_retries"] == 0
+    assert any(
+        event["event"] == "agent.error" and "连接超时" in event["text"]
+        for event in ws.sent
+    )
+
+
+def test_openai_stream_idle_is_bounded_and_reports_round(store, monkeypatch):
+    import asyncio
+    import openai
+    from server import main
+
+    def chunk(*, content=None):
+        delta = type("Delta", (), {
+            "content": content,
+            "reasoning_content": None,
+            "tool_calls": [],
+        })()
+        choice = type("Choice", (), {"finish_reason": None, "delta": delta})()
+        return type("Chunk", (), {"choices": [choice]})()
+
+    class StalledStream:
+        def __init__(self):
+            self.sent_first = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self.sent_first:
+                self.sent_first = True
+                return chunk(content="Starting")
+            await asyncio.Event().wait()
+
+    class FakeCompletions:
+        async def create(self, **kwargs):
+            return StalledStream()
+
+    fake_client = type("Client", (), {
+        "chat": type("Chat", (), {"completions": FakeCompletions()})(),
+    })()
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **kwargs: fake_client)
+    monkeypatch.setattr(main, "_MODEL_STREAM_IDLE_TIMEOUT", 0.01)
+    monkeypatch.setattr(main, "_MODEL_ROUND_TIMEOUT", 1.0)
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "gpt-5.6-sol")
+    ws = FakeWS()
+
+    asyncio.run(main.run_agent_turn(store, ws, "create a page"))
+
+    assert any(
+        event["event"] == "agent.activity"
+        and event.get("phase") == "model"
+        and event.get("round") == 1
+        for event in ws.sent
+    )
+    assert any(
+        event["event"] == "agent.error" and "响应停滞" in event["text"]
+        for event in ws.sent
+    )
+
+
+def test_network_tool_has_total_deadline(store, monkeypatch):
+    import asyncio
+    import time
+    from server import main
+
+    def stall(*args, **kwargs):
+        time.sleep(0.05)
+        return {"results": []}
+
+    monkeypatch.setattr(main, "execute", stall)
+    monkeypatch.setattr(main, "_NETWORK_TOOL_TIMEOUT", 0.01)
+
+    with pytest.raises(main.AgentTimeoutError, match="素材检索超时"):
+        asyncio.run(main._execute_command(store, "assets.searchImages", {"query": "bike"}))
+
+
+def test_agent_websocket_send_is_bounded(monkeypatch):
+    import asyncio
+    from server import main
+
+    class HangingWS:
+        async def send_text(self, text):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(main, "_WS_SEND_TIMEOUT", 0.01)
+
+    with pytest.raises(main.AgentTimeoutError, match="发送超时"):
+        asyncio.run(main._send_agent_event(HangingWS(), "agent.text", text="hello"))
+
+
+def test_ws_agent_does_not_send_again_after_client_disconnect(store, monkeypatch):
+    import asyncio
+    from fastapi import WebSocketDisconnect
+    from server import main
+
+    class DisconnectedWS:
+        def __init__(self):
+            self.receive_count = 0
+            self.send_count = 0
+
+        async def accept(self):
+            pass
+
+        async def receive_text(self):
+            self.receive_count += 1
+            if self.receive_count == 1:
+                return json.dumps({"type": "prompt", "text": "build"})
+            raise RuntimeError("Cannot call receive once a disconnect message has been received")
+
+        async def send_text(self, text):
+            self.send_count += 1
+            raise WebSocketDisconnect(code=1000)
+
+    async def disconnected_turn(_store, ws, _text):
+        await main._send_agent_event(ws, "agent.activity", hint="starting")
+
+    ws = DisconnectedWS()
+    monkeypatch.setattr(main, "get_store", lambda: store)
+    monkeypatch.setattr(main, "_run_agent_turn_inner", disconnected_turn)
+
+    asyncio.run(main.ws_agent(ws))
+
+    assert ws.send_count == 1
+
+
+def test_ws_agent_does_not_retry_after_send_timeout(store, monkeypatch):
+    import asyncio
+    from server import main
+
+    class SlowWS:
+        def __init__(self):
+            self.receive_count = 0
+            self.send_count = 0
+
+        async def accept(self):
+            pass
+
+        async def receive_text(self):
+            self.receive_count += 1
+            if self.receive_count == 1:
+                return json.dumps({"type": "prompt", "text": "build"})
+            raise RuntimeError("socket closed")
+
+        async def send_text(self, text):
+            self.send_count += 1
+            await asyncio.Event().wait()
+
+    async def slow_turn(_store, ws, _text):
+        await main._send_agent_event(ws, "agent.activity", hint="starting")
+
+    ws = SlowWS()
+    monkeypatch.setattr(main, "get_store", lambda: store)
+    monkeypatch.setattr(main, "_run_agent_turn_inner", slow_turn)
+    monkeypatch.setattr(main, "_WS_SEND_TIMEOUT", 0.01)
+
+    asyncio.run(main.ws_agent(ws))
+
+    assert ws.send_count == 1
+
+
+def test_agent_turn_timeout_does_not_count_waiting_for_user(store, monkeypatch):
+    import asyncio
+    from server import main
+
+    class DelayedAnswerWS(FakeWS):
+        async def receive_text(self):
+            await asyncio.sleep(0.03)
+            return json.dumps({"type": "answer", "text": "continue"})
+
+    async def wait_for_user(_store, ws, _text):
+        assert await main._receive_agent_answer(ws) == "continue"
+        main._model_round_deadline()
+        await main._send_agent_event(ws, "agent.done", text="continued")
+
+    monkeypatch.setattr(main, "_run_agent_turn_inner", wait_for_user)
+    monkeypatch.setattr(main, "_AGENT_TURN_TIMEOUT", 0.01)
+    ws = DelayedAnswerWS()
+
+    asyncio.run(main.run_agent_turn(store, ws, "ask me first"))
+
+    assert [event["event"] for event in ws.sent] == ["agent.done"]
+
+
+def test_successful_tool_round_resets_empty_round_counter(store, monkeypatch):
+    import asyncio
+    import openai
+    from server import main
+
+    def chunk(*, content=None, tool_calls=None):
+        delta = type("Delta", (), {
+            "content": content,
+            "reasoning_content": None,
+            "tool_calls": tool_calls or [],
+        })()
+        choice = type("Choice", (), {"finish_reason": None, "delta": delta})()
+        return type("Chunk", (), {"choices": [choice]})()
+
+    def tool_call(call_id, node_id):
+        return type("ToolCall", (), {
+            "index": 0,
+            "id": call_id,
+            "function": type("Function", (), {
+                "name": "node_create",
+                "arguments": json.dumps({"type": "Frame", "nodeId": node_id}),
+            })(),
+        })()
+
+    class FakeCompletions:
+        def __init__(self):
+            self.calls = 0
+            self.streams = [
+                [],
+                [chunk(tool_calls=[tool_call("call_1", "after-empty-1")])],
+                [],
+                [chunk(tool_calls=[tool_call("call_2", "after-empty-2")])],
+                [],
+                [chunk(content="Done")],
+            ]
+
+        async def create(self, **kwargs):
+            self.calls += 1
+            return FakeStream(self.streams.pop(0))
+
+    completions = FakeCompletions()
+    fake_client = type("Client", (), {
+        "chat": type("Chat", (), {"completions": completions})(),
+    })()
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **kwargs: fake_client)
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "gpt-5.6-sol")
+    ws = FakeWS()
+
+    asyncio.run(main._run_agent_turn_openai(store, ws, "build despite intermittent empties"))
+
+    assert completions.calls == 6
+    assert store.get("after-empty-1") is not None
+    assert store.get("after-empty-2") is not None
+    assert ws.sent[-1]["event"] == "agent.done"
+
+
+def test_agent_creates_nested_section_in_one_tool_round(store, monkeypatch):
+    import asyncio
+    from server.main import _run_agent_turn_inner
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+    nested_params = {
+        "type": "Stack",
+        "nodeId": "section-one-call",
+        "props": {
+            "name": "Section/OneCall",
+            "children": [
+                {"id": "section-title", "type": "Text", "name": "Title", "content": "Fast"},
+                {"id": "section-body", "type": "Text", "name": "Body", "content": "One subtree"},
+            ],
+        },
+    }
+    streams = [
+        [
+            ev_tool_start("node.create", 1),
+            ev_tool_json(json.dumps(nested_params), 1),
+        ],
+        [ev_text("Done")],
+    ]
+    fake = _patch(streams)
+    ws = FakeWS()
+    version_before = store.version
+
+    asyncio.run(_run_agent_turn_inner(store, ws, "build one complete section"))
+
+    section = store.get("section-one-call")
+    assert section is not None
+    assert [child.id for child in section.children] == ["section-title", "section-body"]
+    assert len(fake.messages.calls) == 2
+    assert store.version == version_before + 1
+    tool_event = next(event for event in ws.sent if event["event"] == "agent.tool")
+    assert set(tool_event["result"]["createdNodeIds"]) == {
+        "section-one-call", "section-title", "section-body",
+    }
+
+
+def test_anthropic_retries_one_empty_round_before_finishing(store, monkeypatch):
+    import asyncio
+    from server.main import _run_agent_turn_anthropic
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+    fake = _patch([[], [ev_text("Recovered")]])
+    ws = FakeWS()
+
+    asyncio.run(_run_agent_turn_anthropic(store, ws, "finish the page"))
+
+    assert len(fake.messages.calls) == 2
+    assert ws.sent[-1]["event"] == "agent.done"
+    assert ws.sent[-1]["text"] == "Recovered"
+
+
 def _walk(n):
     yield n
     for c in n.children:
         yield from _walk(c)
+
+
+def test_system_prompt_forbids_text_fill_and_nested_default_frame_confusion():
+    from src.local_framer.tools import SYSTEM_PROMPT
+
+    assert "style.text.color" in SYSTEM_PROMPT
+    assert "style.fills" in SYSTEM_PROMPT
+    assert "1440x900" in SYSTEM_PROMPT
+    assert "Root sections must use fill width" in SYSTEM_PROMPT

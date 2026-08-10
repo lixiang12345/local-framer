@@ -1,20 +1,25 @@
-// 视口:画布世界的平移/缩放 + 节点拖拽/缩放 + 吸附辅助线 + viewport culling。
-// - 滚轮缩放 (以光标为锚点);空格/右键/中键 拖拽平移
+// 视口:画布世界的平移/缩放 + 节点拖拽/缩放 + 吸附辅助线 + DOM 布局测量。
+// - 滚轮缩放 (以光标为锚点);空白区左键/空格/右键/中键 拖拽平移
 // - 左键拖节点 → 移动 (吸附邻近边缘/中线,显示辅助线)
 // - 选中节点四角把手 → 缩放
 // - 点击空白处取消选择
-// - Viewport culling: 计算世界坐标视口矩形传给 NodeView,跳过不可见节点
+// - 拖拽开始时构建世界坐标缓存,避免移动过程中重复遍历节点树
 
-import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { LFNode } from "./types";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CMSCollection, LFNode } from "./types";
 import { NodeView } from "./renderer";
 import { snapWorld, type WorldRect } from "./snap";
 import { findNode } from "./nodes";
-import { computeViewport, buildWorldRectCache, type ViewRect, type NodeFrame } from "./culling";
+import { buildWorldRectCache } from "./culling";
 
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 8;
 const SNAP_WORLD = 6; // 吸附半径 (世界像素)
+
+/** Whether a pointer-down should begin moving the canvas viewport. */
+export function shouldStartPan(button: number, spaceDown: boolean, onBackground: boolean): boolean {
+  return spaceDown || button === 1 || button === 2 || (button === 0 && onBackground);
+}
 
 export type ResizeKind = "nw" | "ne" | "sw" | "se";
 
@@ -36,6 +41,7 @@ interface DragSession {
 
 interface Props {
   root: LFNode;
+  collections: CMSCollection[];
   selectedId: string | null;
   hoveredId: string | null;
   activityNodeIds: string[];
@@ -46,11 +52,12 @@ interface Props {
   onNodeDragMove: (nodeId: string, frame: EditableFrame) => void;
   onNodeDragCommit: (nodeId: string, frame: EditableFrame) => void;
   onBackgroundClick: () => void;
+  onLayoutReport: (report: Record<string, unknown>) => void;
 }
 
 export function Viewport({
-  root, selectedId, hoveredId, activityNodeIds, viewRef, onSelect, onHover,
-  onNodeDragStart, onNodeDragMove, onNodeDragCommit, onBackgroundClick,
+  root, collections, selectedId, hoveredId, activityNodeIds, viewRef, onSelect, onHover,
+  onNodeDragStart, onNodeDragMove, onNodeDragCommit, onBackgroundClick, onLayoutReport,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [view, setViewState] = useState<ViewState>(viewRef.current);
@@ -70,35 +77,135 @@ export function Viewport({
   const [snapGuides, setSnapGuides] = useState<{ vx: number | null; vy: number | null }>({ vx: null, vy: null });
   const [selRect, setSelRect] = useState<{ l: number; t: number; w: number; h: number } | null>(null);
 
-  // Viewport culling state
-  const [viewportRect, setViewportRect] = useState<ViewRect | null>(null);
-  const worldRectCache = useRef<Map<string, NodeFrame>>(new Map());
-  const containerSize = useRef({ width: 0, height: 0 });
+  const dragMoveFrame = useRef<number | null>(null);
+  const pendingDragPoint = useRef<{ x: number; y: number } | null>(null);
+  const panMoveFrame = useRef<number | null>(null);
+  const pendingPanPoint = useRef<{ x: number; y: number } | null>(null);
+  const scheduleMeasureRef = useRef<(() => void) | null>(null);
+  const onLayoutReportRef = useRef(onLayoutReport);
+  useEffect(() => { onLayoutReportRef.current = onLayoutReport; }, [onLayoutReport]);
 
-  const updateViewport = useCallback(() => {
-    if (!containerRef.current) return;
-    const cr = containerRef.current.getBoundingClientRect();
-    containerSize.current = { width: cr.width, height: cr.height };
-    setViewportRect(computeViewport({ width: cr.width, height: cr.height }, viewRef.current));
-  }, [viewRef]);
+  const measureLayout = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const elements = container.querySelectorAll<HTMLElement>("[data-node-id]");
+    let rootElement: HTMLElement | null = null;
+    for (let index = 0; index < elements.length; index += 1) {
+      if (elements[index].dataset.nodeId === root.id) {
+        rootElement = elements[index];
+        break;
+      }
+    }
+    if (!rootElement) return;
 
-  // Recompute viewport when view changes and on resize
-  useLayoutEffect(() => {
-    updateViewport();
-  }, [view, updateViewport]);
+    const rootRect = rootElement.getBoundingClientRect();
+    const scale = Math.max(0.001, viewRef.current.scale);
+    const nodes: Record<string, unknown> = {};
+    const overflow: Array<Record<string, unknown>> = [];
+    const limit = Math.min(elements.length, 1000);
+    for (let index = 0; index < limit; index += 1) {
+      const element = elements[index];
+      const nodeId = element.dataset.nodeId;
+      if (!nodeId) continue;
+      const rect = element.getBoundingClientRect();
+      const overflowX = element.scrollWidth > element.clientWidth + 1;
+      const overflowY = element.scrollHeight > element.clientHeight + 1;
+      nodes[nodeId] = {
+        type: element.dataset.nodeType,
+        rect: {
+          x: Math.round((rect.left - rootRect.left) / scale * 10) / 10,
+          y: Math.round((rect.top - rootRect.top) / scale * 10) / 10,
+          width: Math.round(rect.width / scale * 10) / 10,
+          height: Math.round(rect.height / scale * 10) / 10,
+        },
+        clientWidth: element.clientWidth,
+        clientHeight: element.clientHeight,
+        scrollWidth: element.scrollWidth,
+        scrollHeight: element.scrollHeight,
+        overflowX,
+        overflowY,
+      };
+      if (overflowX || overflowY) overflow.push({ nodeId, overflowX, overflowY });
+    }
+    onLayoutReportRef.current({
+      nodes,
+      overflow,
+      measuredAt: Date.now(),
+      totalNodes: elements.length,
+      measuredNodes: Object.keys(nodes).length,
+      truncated: elements.length > limit,
+    });
+  }, [root.id, viewRef]);
 
-  useLayoutEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => updateViewport());
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [updateViewport]);
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    let timer: number | null = null;
+    let cancelled = false;
+    const scheduleMeasure = () => {
+      if (timer != null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (!cancelled) measureLayout();
+      }, 220);
+    };
+    scheduleMeasureRef.current = scheduleMeasure;
 
-  // Rebuild world rect cache when root changes
-  useLayoutEffect(() => {
-    worldRectCache.current = buildWorldRectCache(root);
-  }, [root]);
+    scheduleMeasure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleMeasure);
+    const observed = new Set<HTMLElement>();
+    const observeNode = (element: HTMLElement) => {
+      if (!observer || observed.size >= 1000 || observed.has(element)) return;
+      observed.add(element);
+      observer.observe(element);
+    };
+    const forgetNode = (element: HTMLElement) => {
+      if (observed.delete(element)) observer?.unobserve(element);
+      for (const child of Array.from(element.querySelectorAll<HTMLElement>("[data-node-id]"))) {
+        if (observed.delete(child)) observer?.unobserve(child);
+      }
+    };
+    if (observer) {
+      const elements = container.querySelectorAll<HTMLElement>("[data-node-id]");
+      for (let index = 0; index < elements.length && index < 1000; index += 1) observeNode(elements[index]);
+    }
+    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
+      for (const record of records) {
+        for (const removed of Array.from(record.removedNodes)) {
+          if (removed instanceof HTMLElement) forgetNode(removed);
+        }
+        for (const added of Array.from(record.addedNodes)) {
+          if (!(added instanceof HTMLElement)) continue;
+          if (added.matches("[data-node-id]")) observeNode(added);
+          for (const element of Array.from(added.querySelectorAll<HTMLElement>("[data-node-id]"))) observeNode(element);
+        }
+      }
+      scheduleMeasure();
+    });
+    mutationObserver?.observe(container, { childList: true, subtree: true });
+    container.addEventListener("load", scheduleMeasure, true);
+    container.addEventListener("animationend", scheduleMeasure, true);
+    container.addEventListener("transitionend", scheduleMeasure, true);
+    window.addEventListener("resize", scheduleMeasure);
+    document.fonts?.addEventListener("loadingdone", scheduleMeasure);
+    document.fonts?.ready.then(() => { if (!cancelled) scheduleMeasure(); });
+
+    return () => {
+      cancelled = true;
+      if (timer != null) window.clearTimeout(timer);
+      if (scheduleMeasureRef.current === scheduleMeasure) scheduleMeasureRef.current = null;
+      observer?.disconnect();
+      mutationObserver?.disconnect();
+      container.removeEventListener("load", scheduleMeasure, true);
+      container.removeEventListener("animationend", scheduleMeasure, true);
+      container.removeEventListener("transitionend", scheduleMeasure, true);
+      window.removeEventListener("resize", scheduleMeasure);
+      document.fonts?.removeEventListener("loadingdone", scheduleMeasure);
+    };
+  }, [measureLayout]);
+
+  // Prop changes during a drag only reset the trailing debounce. Observer setup stays stable.
+  useEffect(() => { scheduleMeasureRef.current?.(); }, [root]);
 
   const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
 
@@ -124,22 +231,25 @@ export function Viewport({
 
   // ---------- 拖拽会话核心 ----------
 
-  const onGlobalMove = useCallback((e: PointerEvent) => {
+  const applyDragMove = useCallback((clientX: number, clientY: number) => {
     const ses = session.current;
     if (!ses) return;
     const scale = viewRef.current.scale;
-    const dxW = (e.clientX - ses.startCX) / scale;
-    const dyW = (e.clientY - ses.startCY) / scale;
-    if (Math.abs(e.clientX - ses.startCX) + Math.abs(e.clientY - ses.startCY) > 3) ses.moved = true;
+    const dxW = (clientX - ses.startCX) / scale;
+    const dyW = (clientY - ses.startCY) / scale;
+    if (Math.abs(clientX - ses.startCX) + Math.abs(clientY - ses.startCY) > 3) ses.moved = true;
 
     if (ses.mode === "move") {
       const cur = { x: ses.startWorld.x + dxW, y: ses.startWorld.y + dyW, w: ses.startWorld.w, h: ses.startWorld.h };
       const res = snapWorld(cur, ses.cands, SNAP_WORLD / scale);
       const nx = Math.round(ses.orig.x + dxW + res.dx);
       const ny = Math.round(ses.orig.y + dyW + res.dy);
-      ses.last = { ...ses.last, x: nx, y: ny };
-      onNodeDragMove(ses.nodeId, { x: nx, y: ny });
-      setSnapGuides(res.vx != null || res.vy != null ? { vx: res.vx, vy: res.vy } : { vx: null, vy: null });
+      if (nx !== ses.last.x || ny !== ses.last.y) {
+        ses.last = { ...ses.last, x: nx, y: ny };
+        onNodeDragMove(ses.nodeId, { x: nx, y: ny });
+      }
+      const guides = res.vx != null || res.vy != null ? { vx: res.vx, vy: res.vy } : { vx: null, vy: null };
+      setSnapGuides((prev) => prev.vx === guides.vx && prev.vy === guides.vy ? prev : guides);
     } else {
       const kind = ses.mode;
       let { x, y } = ses.orig;
@@ -150,13 +260,32 @@ export function Viewport({
       if (w < MIN) { if (kind.includes("e")) w = MIN; else { x = ses.orig.x + ses.orig.width - MIN; w = MIN; } }
       if (h < MIN) { if (kind.includes("s")) h = MIN; else { y = ses.orig.y + ses.orig.height - MIN; h = MIN; } }
       x = Math.round(x); y = Math.round(y); w = Math.round(w); h = Math.round(h);
-      ses.last = { x, y, width: w, height: h };
-      onNodeDragMove(ses.nodeId, { x, y, width: w, height: h });
-      setSnapGuides({ vx: null, vy: null });
+      if (x !== ses.last.x || y !== ses.last.y || w !== ses.last.width || h !== ses.last.height) {
+        ses.last = { x, y, width: w, height: h };
+        onNodeDragMove(ses.nodeId, { x, y, width: w, height: h });
+      }
+      setSnapGuides((prev) => prev.vx == null && prev.vy == null ? prev : { vx: null, vy: null });
     }
   }, [onNodeDragMove, viewRef]);
 
-  const onGlobalUp = useCallback(() => {
+  const onGlobalMove = useCallback((e: PointerEvent) => {
+    pendingDragPoint.current = { x: e.clientX, y: e.clientY };
+    if (dragMoveFrame.current != null) return;
+    dragMoveFrame.current = requestAnimationFrame(() => {
+      dragMoveFrame.current = null;
+      const point = pendingDragPoint.current;
+      pendingDragPoint.current = null;
+      if (point) applyDragMove(point.x, point.y);
+    });
+  }, [applyDragMove]);
+
+  const onGlobalUp = useCallback((e: PointerEvent) => {
+    if (dragMoveFrame.current != null) {
+      cancelAnimationFrame(dragMoveFrame.current);
+      dragMoveFrame.current = null;
+    }
+    pendingDragPoint.current = null;
+    applyDragMove(e.clientX, e.clientY);
     const ses = session.current;
     session.current = null;
     setSnapGuides({ vx: null, vy: null });
@@ -168,14 +297,15 @@ export function Viewport({
       suppressClick.current = true;
       setTimeout(() => { suppressClick.current = false; }, 0);
     }
-  }, [onGlobalMove, onNodeDragCommit]);
+  }, [applyDragMove, onGlobalMove, onNodeDragCommit]);
 
   const startSession = useCallback((node: LFNode, mode: DragSession["mode"], ev: { clientX: number; clientY: number }) => {
     const el = containerRef.current!.querySelector(`[data-node-id="${node.id}"]`) as HTMLElement | null;
     const startWorld = el ? toWorld(el.getBoundingClientRect()) : { x: 0, y: 0, w: node.frame.width, h: node.frame.height };
     // Use world rect cache instead of querySelectorAll for snap candidates (avoids O(n) DOM traversal)
     const cands: WorldRect[] = [];
-    worldRectCache.current.forEach((frame, nid) => {
+    const worldRectCache = buildWorldRectCache(root);
+    worldRectCache.forEach((frame, nid) => {
       if (nid === node.id || frame.width <= 0 || frame.height <= 0) return;
       cands.push({ x: frame.x, y: frame.y, w: frame.width, h: frame.height });
     });
@@ -190,13 +320,14 @@ export function Viewport({
     window.addEventListener("pointermove", onGlobalMove);
     window.addEventListener("pointerup", onGlobalUp);
     window.addEventListener("pointercancel", onGlobalUp);
-  }, [onGlobalMove, onGlobalUp, root.frame.height, root.frame.width, toWorld]);
+  }, [onGlobalMove, onGlobalUp, root, toWorld]);
 
   const beginNodeDrag = useCallback((node: LFNode, ev: React.PointerEvent) => {
-    if (ev.button !== 0) return;
-    if (!onNodeDragStart(node)) return; // App 决定是否允许
+    if (ev.button !== 0) return false;
+    if (!onNodeDragStart(node)) return false; // App 决定是否允许
     ev.preventDefault();
     startSession(node, "move", ev);
+    return true;
   }, [onNodeDragStart, startSession]);
 
   const onHandleDown = useCallback((kind: ResizeKind, ev: React.PointerEvent) => {
@@ -217,24 +348,49 @@ export function Viewport({
   // ---------- 平移 / 背景 ----------
 
   const handlePointerDown = useCallback((ev: React.PointerEvent) => {
-    if (spaceDown.current || ev.button === 1 || ev.button === 2) {
+    const t = ev.target as HTMLElement;
+    const nodeTarget = t.closest("[data-node-id]") as HTMLElement | null;
+    // The root frame is the artboard surface, not a movable layer. Treat its
+    // empty area as canvas background after NodeView declines the root drag.
+    const onBackground = !nodeTarget || nodeTarget.dataset.nodeId === root.id;
+    if (shouldStartPan(ev.button, spaceDown.current, onBackground)) {
       ev.preventDefault();
       (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
       pan.current = { sx: ev.clientX, sy: ev.clientY, vx: viewRef.current.x, vy: viewRef.current.y };
-    } else if (ev.button === 0) {
-      const t = ev.target as HTMLElement;
-      if (!t.closest("[data-node-id]") && !t.closest("[data-handle]")) bgDown.current = { x: ev.clientX, y: ev.clientY };
+      if (ev.button === 0 && onBackground) bgDown.current = { x: ev.clientX, y: ev.clientY };
     }
-  }, [viewRef]);
+  }, [root.id, viewRef]);
 
-  const handlePointerMove = useCallback((ev: React.PointerEvent) => {
-    if (pan.current) {
-      setView((v) => ({ ...v, x: pan.current!.vx + (ev.clientX - pan.current!.sx), y: pan.current!.vy + (ev.clientY - pan.current!.sy) }));
-    }
+  const applyPanMove = useCallback((clientX: number, clientY: number) => {
+    const current = pan.current;
+    if (!current) return;
+    const x = current.vx + (clientX - current.sx);
+    const y = current.vy + (clientY - current.sy);
+    setView((v) => v.x === x && v.y === y ? v : { ...v, x, y });
   }, [setView]);
 
+  const handlePointerMove = useCallback((ev: React.PointerEvent) => {
+    if (!pan.current) return;
+    pendingPanPoint.current = { x: ev.clientX, y: ev.clientY };
+    if (panMoveFrame.current != null) return;
+    panMoveFrame.current = requestAnimationFrame(() => {
+      panMoveFrame.current = null;
+      const point = pendingPanPoint.current;
+      pendingPanPoint.current = null;
+      if (point) applyPanMove(point.x, point.y);
+    });
+  }, [applyPanMove]);
+
   const handlePointerUp = useCallback((ev: React.PointerEvent) => {
-    if (pan.current) pan.current = null;
+    if (pan.current) {
+      if (panMoveFrame.current != null) {
+        cancelAnimationFrame(panMoveFrame.current);
+        panMoveFrame.current = null;
+      }
+      pendingPanPoint.current = null;
+      applyPanMove(ev.clientX, ev.clientY);
+      pan.current = null;
+    }
     if (bgDown.current) {
       const d = bgDown.current;
       bgDown.current = null;
@@ -243,7 +399,15 @@ export function Viewport({
       const onNode = !!el && (!!el.closest("[data-node-id]") || !!el.closest("[data-handle]"));
       if (!onNode) onBackgroundClick();
     }
-  }, [onBackgroundClick]);
+  }, [applyPanMove, onBackgroundClick]);
+
+  useEffect(() => () => {
+    if (dragMoveFrame.current != null) cancelAnimationFrame(dragMoveFrame.current);
+    if (panMoveFrame.current != null) cancelAnimationFrame(panMoveFrame.current);
+    window.removeEventListener("pointermove", onGlobalMove);
+    window.removeEventListener("pointerup", onGlobalUp);
+    window.removeEventListener("pointercancel", onGlobalUp);
+  }, [onGlobalMove, onGlobalUp]);
 
   // 选中矩形 (把手定位)
   useLayoutEffect(() => {
@@ -304,7 +468,7 @@ export function Viewport({
       }}
     >
       <div style={worldStyle}>
-        <NodeView node={root} viewport={viewportRect} onSelect={handleNodeClick} onDragStart={beginNodeDrag} selectedId={selectedId} hoveredId={hoveredId} activityNodeIds={activityNodeIds} />
+        <NodeView node={root} collections={collections} onSelect={handleNodeClick} onDragStart={beginNodeDrag} selectedId={selectedId} hoveredId={hoveredId} activityNodeIds={activityNodeIds} />
       </div>
 
       {handles}

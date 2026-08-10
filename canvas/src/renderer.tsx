@@ -3,14 +3,13 @@
 // - direction=none → 子节点绝对定位 (left/top = frame.x/y)
 // - 变体:调用 resolveVariant 取有效节点再渲染
 // - 动画:animation 字段 → CSS keyframes
-// - Viewport culling: offscreen nodes render as lightweight placeholders
+// - 非选中节点使用浏览器原生 content-visibility,减少屏外渲染成本
 // 与 Python 端 layout.py 实现同一 flexbox 子集 (同一契约)。
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import type { CSSProperties } from "react";
-import type { LFNode, AnimType, TriggerCondition, CodeOverride } from "./types";
+import type { CMSCollection, CollectionItem, LFNode, AnimType, TriggerCondition, CodeOverride } from "./types";
 import { resolveVariant, applyComponentOverrides } from "./types";
-import { type ViewRect, isVisible } from "./culling";
 
 const ANIM_CLASS: Record<AnimType, string> = {
   fade: "lf-fade-in",
@@ -86,7 +85,7 @@ function applyDomProps(el: HTMLElement, props: Record<string, unknown>, transiti
  */
 function useCodeOverride(
   codeOverride: CodeOverride | null | undefined,
-  domRef: React.RefObject<HTMLDivElement | null>,
+  domRef: React.RefObject<HTMLElement | null>,
 ): Record<string, unknown> {
   const [state, setState] = useState<Record<string, unknown>>(
     () => codeOverride?.state ?? {},
@@ -229,8 +228,13 @@ function mergeStateKeys(state: Record<string, unknown>, props: Record<string, un
 // ---------------------------------------------------------------- Style Functions
 
 export function nodeStyle(n: LFNode, asFlexItem: boolean): CSSProperties {
+  const requestedPosition = n.layout.position as CSSProperties["position"];
+  const positionedOutOfFlow = requestedPosition === "absolute" || requestedPosition === "fixed" || requestedPosition === "sticky";
   const s: CSSProperties = {
-    position: asFlexItem ? "relative" : (n.layout.position as CSSProperties["position"]) || "absolute",
+    // A direction=none parent is a free-layout canvas: its children must use
+    // frame coordinates instead of participating in normal document flow.
+    // Flex/grid children stay in flow unless an out-of-flow mode is explicit.
+    position: positionedOutOfFlow ? requestedPosition : (asFlexItem ? "relative" : "absolute"),
     left: n.frame.x,
     top: n.frame.y,
     width: buildWidth(n),
@@ -255,7 +259,7 @@ export function nodeStyle(n: LFNode, asFlexItem: boolean): CSSProperties {
     overflowX: overflowX(n) as CSSProperties["overflowX"],
     overflowY: overflowY(n) as CSSProperties["overflowY"],
     aspectRatio: n.layout.aspectRatio ? String(n.layout.aspectRatio) : undefined,
-    clipPath: n.style.clipPath || undefined,
+    clipPath: n.style.clipPath || shapeClipPath(n),
     transform: build3DTransform(n.style.transform3D),
   };
 
@@ -274,21 +278,30 @@ export function nodeStyle(n: LFNode, asFlexItem: boolean): CSSProperties {
   return s;
 }
 
+/** CSS primitive geometry for the semantic Shape node. Custom style.clipPath wins. */
+function shapeClipPath(n: LFNode): string | undefined {
+  if (n.type !== "Shape") return undefined;
+  if (n.shape === "ellipse") return "ellipse(50% 50% at 50% 50%)";
+  if (n.shape === "triangle") return "polygon(50% 0%, 100% 100%, 0% 100%)";
+  if (n.shape === "line") return "polygon(0% 45%, 100% 45%, 100% 55%, 0% 55%)";
+  return undefined;
+}
+
 function buildWidth(n: LFNode): string | number | undefined {
   const w = n.frame.width || 0;
   const unit = (n.frame as any).widthUnit || "px";
-  if (unit === "vw") return `${w * 100 / 1440}vw`;
-  if (unit === "%") return `${w * 100 / 1440}%`;
-  if (unit === "auto") return "auto";
+  if (unit === "vw" || unit === "%") return `${w}${unit}`;
+  if (unit === "auto" || unit === "hug") return "fit-content";
+  if (unit === "fill") return "100%";
   return w || undefined;
 }
 
 function buildHeight(n: LFNode): string | number | undefined {
   const h = n.frame.height || 0;
   const unit = (n.frame as any).heightUnit || "px";
-  if (unit === "vh") return `${h * 100 / 900}vh`;
-  if (unit === "%") return `${h * 100 / 900}%`;
-  if (unit === "auto") return "auto";
+  if (unit === "vh" || unit === "%") return `${h}${unit}`;
+  if (unit === "auto" || unit === "hug") return "fit-content";
+  if (unit === "fill") return "100%";
   return h || undefined;
 }
 
@@ -480,7 +493,8 @@ function textStyle(n: LFNode): CSSProperties {
     fontSize: t.fontSize,
     fontWeight: t.fontWeight,
     lineHeight: t.lineHeight ?? undefined,
-    letterSpacing: t.letterSpacing,
+    // Fractional tracking is em; larger legacy values remain pixel-compatible.
+    letterSpacing: Math.abs(t.letterSpacing) <= 1 ? `${t.letterSpacing}em` : `${t.letterSpacing}px`,
     color: t.color,
     textAlign: t.textAlign,
     whiteSpace: "pre-wrap",
@@ -511,7 +525,7 @@ function buildEasing(easing: string, spring?: { tension?: number; friction?: num
   return easing || "ease";
 }
 
-function interactionStyle(n: LFNode): CSSProperties {
+function interactionStyle(n: LFNode, hovered: boolean): CSSProperties {
   const ix = n.interaction;
   if (!ix) return {};
   const easing = buildEasing(ix.easing, { tension: ix.springTension, friction: ix.springFriction, mass: ix.springMass });
@@ -519,36 +533,75 @@ function interactionStyle(n: LFNode): CSSProperties {
     transition: `all ${ix.duration}s ${easing}`,
     transitionDelay: `${ix.delay ?? 0}s`,
   };
-  const baseSel: Record<string, CSSProperties> = {};
-  if (ix.type === "scale") { baseSel[":hover"] = { transform: `scale(${ix.value})` }; }
-  else if (ix.type === "opacity") { baseSel[":hover"] = { opacity: ix.value }; }
-  else if (ix.type === "shift") { baseSel[":hover"] = { transform: `translateY(${-ix.value}px)` }; }
-  else if (ix.type === "glow") { baseSel[":hover"] = { boxShadow: `0 0 ${ix.value * 8}px rgba(255,255,255,0.25)` }; }
-  return { ...base, ...baseSel };
+  if (!hovered) return base;
+  if (ix.type === "scale") return { ...base, transform: `scale(${ix.value})` };
+  if (ix.type === "opacity") return { ...base, opacity: ix.value };
+  if (ix.type === "shift") return { ...base, transform: `translateY(${-ix.value}px)` };
+  if (ix.type === "glow") return { ...base, boxShadow: `0 0 ${ix.value * 8}px rgba(255,255,255,0.25)` };
+  return base;
+}
+
+function joinTransforms(...values: Array<CSSProperties["transform"]>): CSSProperties["transform"] {
+  const combined = values.filter((value): value is string => typeof value === "string" && value.length > 0);
+  return combined.length > 0 ? combined.join(" ") : undefined;
+}
+
+function isInlineSvg(src: string): boolean {
+  const value = src.trimStart();
+  return value.startsWith("<svg") || value.startsWith("<?xml");
+}
+
+function vectorSource(src: string): string {
+  return isInlineSvg(src) ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(src)}` : src;
+}
+
+const SEMANTIC_TAGS = new Set<string>([
+  "div", "section", "header", "footer", "main", "nav", "article", "aside",
+  "form", "button", "label", "figure", "figcaption", "span", "p",
+  "h1", "h2", "h3", "h4", "h5", "h6", "a",
+]);
+
+function renderTag(n: LFNode, forceSubmit = false): React.ElementType {
+  if (forceSubmit) return "button";
+  if (n.type === "FormPlainTextInput" || n.type === "FormCheckbox" || n.type === "FormRadio") return "input";
+  if (n.type === "FormTextArea") return "textarea";
+  if (n.type === "FormSelect") return "select";
+  // Link is retained as a legacy node type; href is the real capability and
+  // works on Frame/Text/Component nodes too.
+  if (n.type === "Link" || n.href) return "a";
+  return n.htmlTag && SEMANTIC_TAGS.has(n.htmlTag) ? n.htmlTag : "div";
+}
+
+function isTextTag(tag: React.ElementType): boolean {
+  return typeof tag === "string" && /^(a|h[1-6]|p|span)$/.test(tag);
 }
 
 interface Props {
   node: LFNode;
+  collections?: CMSCollection[];
   asFlexItem?: boolean;
   depth?: number;
-  viewport?: ViewRect | null;
   onSelect?: (node: LFNode, ev: React.MouseEvent) => void;
-  onDragStart?: (node: LFNode, ev: React.PointerEvent) => void;
+  onDragStart?: (node: LFNode, ev: React.PointerEvent) => boolean | void;
   selectedId?: string | null;
   hoveredId?: string | null;
   activityNodeIds?: string[];
+  forceSubmit?: boolean;
+  onDismissOverlay?: () => void;
 }
 
 export const NodeView = React.memo(function NodeView({
   node,
+  collections = [],
   asFlexItem = false,
   depth = 0,
-  viewport,
   onSelect,
   onDragStart,
   selectedId,
   hoveredId,
   activityNodeIds,
+  forceSubmit = false,
+  onDismissOverlay,
 }: Props) {
   // 变体覆盖:当前 variant 不为 default 时,合并 overrides 到节点
   let effective = resolveVariant(node);
@@ -558,42 +611,43 @@ export const NodeView = React.memo(function NodeView({
   }
 
   // Code Override runtime: event listeners + state management
-  const domRef = useRef<HTMLDivElement>(null);
+  const domRef = useRef<HTMLElement | null>(null);
   const codeState = useCodeOverride(effective.codeOverride, domRef);
+  const [interactionHovered, setInteractionHovered] = useState(false);
+  const [openOverlayId, setOpenOverlayId] = useState<string | null>(null);
 
-  // Viewport culling: skip rendering invisible children (depth > 0 only; root always visible)
-  if (depth > 0 && viewport) {
-    const frame = { x: effective.frame.x, y: effective.frame.y, width: effective.frame.width, height: effective.frame.height };
-    if (!isVisible(frame, viewport)) {
-      // Lightweight placeholder — preserves layout box without inner content
-      return (
-        <div
-          data-node-id={node.id}
-          data-node-type={effective.type}
-          data-depth={depth}
-          style={{
-            position: asFlexItem ? "relative" : "absolute",
-            left: effective.frame.x,
-            top: effective.frame.y,
-            width: effective.frame.width || 0,
-            height: effective.frame.height || 0,
-            boxSizing: "border-box",
-            pointerEvents: "none",
-          }}
-        />
-      );
-    }
-  }
   const isSelected = node.id === selectedId;
   const isHovered = node.id === hoveredId;
   const isActivity = activityNodeIds?.includes(node.id) ?? false;
-  const isText = effective.type === "Text";
+  const isText = effective.type === "Text" || effective.type === "RichText";
   const isImage = effective.type === "Image";
+  const isVector = effective.type === "Vector";
   const isIcon = effective.type === "Icon";
+  const isVideo = effective.type === "Video";
+  const isEmbed = effective.type === "Embed";
+  const isFixedOverlay = effective.type === "FixedOverlay";
+  const isRelativeOverlay = effective.type === "RelativeOverlay";
+  const isFormControl = [
+    "FormPlainTextInput", "FormTextArea", "FormCheckbox", "FormRadio", "FormSelect",
+  ].includes(effective.type);
+  // Keep below-the-fold media lazy, but let a named hero/banner paint with the
+  // first viewport instead of making the canvas look empty while it loads.
+  const isPriorityMedia = depth <= 2 && /hero|masthead|banner|cover|above[- ]fold/i.test(
+    `${effective.id} ${effective.name}`,
+  );
   const isFlex = effective.layout.direction !== "none" && effective.layout.direction !== "grid";
   const isGrid = effective.layout.direction === "grid" && effective.layout.gridColumns > 0;
 
-  const base = nodeStyle(effective, asFlexItem);
+  useEffect(() => {
+    if (!isFixedOverlay || effective.backdrop?.blockScroll !== true) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previous; };
+  }, [effective.backdrop?.blockScroll, isFixedOverlay]);
+
+  if (!effective.visible) return null;
+
+  const base = overlayNodeStyle(effective, nodeStyle(effective, asFlexItem));
   const flex = isFlex ? flexStyle(effective) : {};
   const grid = isGrid ? flexStyle(effective) : {};
   const item = (asFlexItem || isGrid) ? flexItemStyle(effective) : {};
@@ -605,24 +659,88 @@ export const NodeView = React.memo(function NodeView({
       }
     : undefined;
 
+  const rootTag = renderTag(effective, forceSubmit);
+  const semanticTextRoot = isText && isTextTag(rootTag);
   let inner: React.ReactNode = null;
   if (isText) {
-    inner = <div style={{ ...textStyle(effective), width: "100%", height: "100%" }}>{effective.content}</div>;
+    inner = semanticTextRoot
+      ? effective.content
+      : <div style={{
+          ...textStyle(effective),
+          width: "100%",
+          height: ["auto", "hug"].includes(effective.frame.heightUnit || "px") ? "auto" : "100%",
+        }}>{effective.content}</div>;
   } else if (isImage && effective.src) {
     inner = (
       <img
         src={effective.src}
-        alt={effective.name}
-        style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+        alt={effective.altText || effective.name}
+        loading={isPriorityMedia ? "eager" : "lazy"}
+        {...({ fetchpriority: isPriorityMedia ? "high" : "auto" } as Record<string, string>)}
+        decoding="async"
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: effective.objectFit,
+          objectPosition: imagePosition(effective),
+          display: "block",
+        }}
+        draggable={false}
+      />
+    );
+  } else if (isVector && effective.src) {
+    inner = (
+      <img
+        src={vectorSource(effective.src)}
+        alt={effective.altText || effective.name}
+        loading={isPriorityMedia ? "eager" : "lazy"}
+        {...({ fetchpriority: isPriorityMedia ? "high" : "auto" } as Record<string, string>)}
+        decoding="async"
+        style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
         draggable={false}
       />
     );
   } else if (isIcon && effective.src) {
-    // Render SVG icon inline using dangerouslySetInnerHTML with the SVG string stored in src
     inner = (
-      <div
-        style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}
-        dangerouslySetInnerHTML={{ __html: effective.src }}
+      <img
+        src={vectorSource(effective.src)}
+        alt={effective.altText || effective.name}
+        decoding="async"
+        draggable={false}
+        style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
+      />
+    );
+  } else if (isVideo && effective.src) {
+    inner = (
+      <video
+        src={effective.src}
+        poster={effective.poster ?? undefined}
+        controls={effective.controls}
+        autoPlay={effective.autoplay}
+        loop={effective.loop}
+        muted={effective.muted}
+        playsInline={effective.playsInline}
+        preload={effective.autoplay ? "auto" : "metadata"}
+        draggable={false}
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: effective.objectFit,
+          objectPosition: imagePosition(effective),
+          display: "block",
+        }}
+      />
+    );
+  } else if (isEmbed && effective.src) {
+    inner = (
+      <iframe
+        src={effective.src}
+        title={effective.name}
+        loading={isPriorityMedia ? "eager" : "lazy"}
+        allow="fullscreen; autoplay; clipboard-write"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+        referrerPolicy="no-referrer"
+        style={{ width: "100%", height: "100%", border: 0, display: "block", pointerEvents: "none" }}
       />
     );
   }
@@ -642,45 +760,304 @@ export const NodeView = React.memo(function NodeView({
       }
     : {};
   // 交互 (hover/tap)
-  const ixStyle = interactionStyle(effective);
+  const ixStyle = interactionStyle(effective, interactionHovered);
 
-  // Scroll-trigger: parallax or reveal
-  const scrollEffect = effective.layout.scrollBehavior === "parallax"
-    ? { transform: `translateY(calc(var(--scroll-pt, 0) * 0.5px))`, transition: "none" }
-    : effective.layout.scrollBehavior === "reveal"
-    ? { opacity: "clamp(0, var(--scroll-pt, 0) / 200, 1)", transform: `translateY(calc(clamp(0, 200 - var(--scroll-pt, 0), 200) * 0.05px))` }
+  const transform = joinTransforms(base.transform, ixStyle.transform);
+  const deferredRendering: CSSProperties = depth > 0 && !isSelected
+    ? { contentVisibility: "auto", containIntrinsicSize: `${Math.max(1, effective.frame.width)}px ${Math.max(1, effective.frame.height)}px` }
     : {};
 
-  return (
-    <div
-      ref={domRef}
-      data-node-id={node.id}
-      data-node-type={effective.type}
-      data-name={effective.name}
-      data-depth={depth}
-      data-code-state={codeState && Object.keys(codeState).length > 0 ? JSON.stringify(codeState) : undefined}
-      style={{ ...base, ...flex, ...grid, ...item, ...outline, ...animStyle, ...ixStyle, ...scrollEffect, cursor: effective.style.cursor || "default" }}
-      onClick={(ev) => { ev.stopPropagation(); onSelect?.(node, ev); }}
-      onPointerDown={(ev) => {
-        ev.stopPropagation();
-        onDragStart?.(node, ev);
-      }}
-    >
+  const rootProps = {
+    "data-node-id": node.id,
+    "data-node-type": effective.type,
+    "data-name": effective.name,
+    "data-depth": depth,
+    "data-scroll-behavior": effective.layout.scrollBehavior !== "none" ? effective.layout.scrollBehavior : undefined,
+    "data-code-state": codeState && Object.keys(codeState).length > 0 ? JSON.stringify(codeState) : undefined,
+    style: {
+      ...base,
+      ...flex,
+      ...grid,
+      ...item,
+      ...(semanticTextRoot ? textStyle(effective) : {}),
+      ...outline,
+      ...animStyle,
+      ...ixStyle,
+      ...deferredRendering,
+      transform,
+      cursor: effective.style.cursor || (effective.href ? "pointer" : "default"),
+    },
+    role: effective.semanticRole || undefined,
+    "aria-label": effective.ariaLabel || undefined,
+    onMouseEnter: effective.interaction ? () => setInteractionHovered(true) : undefined,
+    onMouseLeave: effective.interaction ? () => setInteractionHovered(false) : undefined,
+    onClick: (ev: React.MouseEvent<HTMLElement>) => {
+      ev.stopPropagation();
+      const action = effective.onTap?.[0];
+      if (action?.action === "SHOW_OVERLAY" && action.controls?.overlay) {
+        setOpenOverlayId(action.controls.overlay);
+      } else if (action?.action === "DISMISS_OVERLAY") {
+        onDismissOverlay?.();
+      }
+      onSelect?.(node, ev);
+    },
+    onPointerDown: (ev: React.PointerEvent<HTMLElement>) => {
+        // Stop the event only when a node drag actually started. If the root
+        // artboard rejects the drag, let the viewport receive the event so a
+        // primary-button drag over empty artboard space can pan the canvas.
+        const started = onDragStart?.(node, ev);
+        if (started !== false) ev.stopPropagation();
+      },
+  };
+  const overlayChildren = effective.children.filter(
+    (child) => child.type === "FixedOverlay" || child.type === "RelativeOverlay",
+  );
+  const regularChildren = effective.children.filter(
+    (child) => child.type !== "FixedOverlay" && child.type !== "RelativeOverlay",
+  );
+  const collectionList = effective.collectionList;
+  const collectionRef = typeof collectionList?.collection === "string"
+    ? collectionList.collection
+    : null;
+  const repeatedDescendantId = typeof collectionList?.repeatedDescendantId === "string"
+    ? collectionList.repeatedDescendantId
+    : null;
+  const collection = collectionRef
+    ? collections.find((candidate) => candidate.id === collectionRef || candidate.name === collectionRef)
+    : undefined;
+  const template = repeatedDescendantId
+    ? regularChildren.find((child) => child.id === repeatedDescendantId)
+    : undefined;
+  const limit = typeof collectionList?.limit === "number"
+    ? Math.max(0, Math.floor(collectionList.limit))
+    : collection?.items.length;
+  const renderedRegularChildren = collection && template
+    ? [
+        ...regularChildren.filter((child) => child.id !== template.id),
+        ...collection.items.slice(0, limit).map((item) => bindCollectionItem(template, item)),
+      ]
+    : regularChildren;
+  const children = (
+    <>
       {inner}
-      {node.children.map((c) => (
+      {renderedRegularChildren.map((c) => (
         <NodeView
           key={c.id}
           node={c}
+          collections={collections}
           asFlexItem={isFlex || isGrid}
           depth={depth + 1}
-          viewport={viewport}
           onSelect={onSelect}
           onDragStart={onDragStart}
           selectedId={selectedId}
           hoveredId={hoveredId}
           activityNodeIds={activityNodeIds}
+          forceSubmit={effective.formSubmitButtonId === c.id}
+          onDismissOverlay={onDismissOverlay}
         />
       ))}
-    </div>
+      {overlayChildren.filter((child) => child.id === openOverlayId).map((c) => (
+        <NodeView
+          key={c.id}
+          node={c}
+          collections={collections}
+          depth={depth + 1}
+          onSelect={onSelect}
+          onDragStart={onDragStart}
+          selectedId={selectedId}
+          hoveredId={hoveredId}
+          activityNodeIds={activityNodeIds}
+          onDismissOverlay={() => setOpenOverlayId(null)}
+        />
+      ))}
+    </>
   );
+
+  const anchorProps = rootTag === "a"
+    ? {
+        href: effective.href ?? undefined,
+        target: effective.target,
+        rel: effective.target === "_blank" ? "noopener noreferrer" : undefined,
+        draggable: false,
+        onClickCapture: (ev: React.MouseEvent<HTMLElement>) => {
+          if (onSelect || onDragStart) ev.preventDefault();
+        },
+      }
+    : {};
+  const nativeProps = {
+    ...(rootTag === "form" ? {
+      onSubmit: (ev: React.FormEvent<HTMLFormElement>) => ev.preventDefault(),
+    } : {}),
+    ...(forceSubmit ? { type: "submit" } : {}),
+    ...(isFormControl ? {
+      name: effective.formInputName ?? undefined,
+      required: effective.formInputRequired || undefined,
+      placeholder: effective.formInputPlaceholder ?? undefined,
+      "aria-label": effective.ariaLabel || effective.formInputName || effective.name,
+    } : {}),
+  };
+  const elementProps = {
+    ...rootProps,
+    ...anchorProps,
+    ...nativeProps,
+    ref: (element: HTMLElement | null) => { domRef.current = element; },
+  };
+
+  if (rootTag === "input") {
+    const inputType = effective.type === "FormCheckbox"
+      ? "checkbox"
+      : effective.type === "FormRadio"
+        ? "radio"
+        : effective.formTextInputType || "text";
+    return React.createElement("input", {
+      ...elementProps,
+      type: inputType,
+      defaultValue: inputType === "checkbox" || inputType === "radio" ? undefined : effective.formInputValue ?? undefined,
+      defaultChecked: inputType === "checkbox" || inputType === "radio"
+        ? effective.formInputValue === "true"
+        : undefined,
+      value: inputType === "radio" ? effective.formInputValue ?? undefined : undefined,
+    });
+  }
+  if (rootTag === "textarea") {
+    return React.createElement("textarea", {
+      ...elementProps,
+      defaultValue: effective.formInputValue ?? undefined,
+    });
+  }
+  if (rootTag === "select") {
+    return React.createElement(
+      "select",
+      { ...elementProps, defaultValue: effective.formInputValue ?? undefined },
+      (effective.formInputOptions || []).map((option) => React.createElement(
+        "option", { key: option, value: option }, option,
+      )),
+    );
+  }
+
+  const element = React.createElement(
+    rootTag,
+    elementProps,
+    children,
+  );
+
+  if (isFixedOverlay) {
+    return (
+      <div
+        data-overlay-backdrop-for={effective.id}
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: Math.max(10000, effective.style.zIndex || 0),
+          display: "grid",
+          placeItems: "center",
+          padding: effective.floatingCollisionPadding ?? 16,
+          background: effective.backdrop?.fill || "rgba(0,0,0,0.6)",
+          boxSizing: "border-box",
+        }}
+        onPointerDown={(ev) => ev.stopPropagation()}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          if (effective.backdrop?.dismissible !== false && ev.currentTarget === ev.target) {
+            onDismissOverlay?.();
+          }
+        }}
+      >
+        {element}
+      </div>
+    );
+  }
+  return element;
 });
+
+function imagePosition(node: LFNode): string {
+  if (!node.fillImagePositionX && !node.fillImagePositionY) return node.objectPosition;
+  const [fallbackX = "50%", fallbackY = "50%"] = node.objectPosition.split(/\s+/, 2);
+  return `${node.fillImagePositionX || fallbackX} ${node.fillImagePositionY || fallbackY}`;
+}
+
+function bindCollectionItem(template: LFNode, item: CollectionItem): LFNode {
+  const bind = (source: LFNode): LFNode => {
+    const content = bindVariableString(source.content, item.values);
+    const src = source.src ? bindVariableString(source.src, item.values) : source.src;
+    const href = source.href ? bindVariableString(source.href, item.values) : source.href;
+    const altText = source.altText ? bindVariableString(source.altText, item.values) : source.altText;
+    return {
+      ...source,
+      id: `${item.id}${source.id}`,
+      originalId: source.id,
+      groundNodeId: item.id,
+      isReplica: true,
+      content,
+      src,
+      href,
+      altText,
+      children: source.children.map(bind),
+    };
+  };
+  return bind(template);
+}
+
+function bindVariableString(value: string, values: Record<string, unknown>): string {
+  return value.replace(/var\(--variable-([^)]+)\)/g, (match, variableId: string) => {
+    if (!(variableId in values)) return match;
+    return collectionValueText(values[variableId]);
+  });
+}
+
+function collectionValueText(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (Array.isArray(value)) return value.map(collectionValueText).join("\n");
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.text === "string") return record.text;
+    if (Array.isArray(record.children)) return record.children.map(collectionValueText).join("");
+  }
+  return "";
+}
+
+function overlayNodeStyle(node: LFNode, base: CSSProperties): CSSProperties {
+  if (node.type === "FixedOverlay") {
+    return { ...base, position: "relative", left: undefined, top: undefined };
+  }
+  if (node.type !== "RelativeOverlay") return base;
+
+  const offsetX = node.floatingOffsetX ?? 0;
+  const offsetY = node.floatingOffsetY ?? 0;
+  const style: CSSProperties = {
+    ...base,
+    position: "absolute",
+    zIndex: Math.max(1000, node.style.zIndex || 0),
+    maxWidth: node.floatingCollisionDetection === false
+      ? base.maxWidth
+      : `calc(100vw - ${(node.floatingCollisionPadding ?? 16) * 2}px)`,
+  };
+  if (node.floatingPlacement === "top") {
+    style.top = undefined;
+    style.bottom = `calc(100% + ${offsetY}px)`;
+  } else if (node.floatingPlacement === "left") {
+    style.left = undefined;
+    style.right = `calc(100% + ${offsetX}px)`;
+    style.top = offsetY;
+  } else if (node.floatingPlacement === "right") {
+    style.left = `calc(100% + ${offsetX}px)`;
+    style.top = offsetY;
+  } else {
+    style.top = `calc(100% + ${offsetY}px)`;
+  }
+  if (node.floatingPlacement === "top" || node.floatingPlacement === "bottom" || !node.floatingPlacement) {
+    if (node.floatingAlignment === "center") {
+      style.left = "50%";
+      style.transform = joinTransforms(style.transform, "translateX(-50%)");
+    } else if (node.floatingAlignment === "end") {
+      style.left = undefined;
+      style.right = -offsetX;
+    } else {
+      style.left = offsetX;
+    }
+  }
+  return style;
+}

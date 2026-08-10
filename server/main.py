@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
+import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # 默认初始状态:空画布 (只有一个根 Frame)。测试/演示用 demo 状态:
 # LF_STATE=canvas/state.json 或 canvas/state.figma.json
 DEFAULT_STATE = ROOT / "canvas" / "state.empty.json"
+DEFAULT_PROJECT_STATE = ROOT / ".local-framer" / "project.json"
 
 
 def load_env(path: str | Path = ".env") -> None:
@@ -60,15 +64,281 @@ app.add_middleware(
 
 _store: Store | None = None
 _canvas_sockets: set[WebSocket] = set()
+_MAX_CANVAS_MESSAGE_CHARS = 14_000_000
+_MAX_LAYOUT_NODES = 1000
+_WS_SEND_TIMEOUT = 3.0
+_NETWORK_TOOL_TIMEOUT = 12.0
+_SCREENSHOT_TIMEOUT = 10.0
+_MAX_SCREENSHOT_CHARS = 5_000_000
+#: canvas.screenshot 请求/响应协调 (id → asyncio.Future)
+_screenshot_seq = 0
+_screenshot_pending: dict[str, asyncio.Future] = {}
+
+
+#: 写命令 → 记录 recent 节点的方式 (用于上下文裁剪的 focus 注入)
+_WRITE_METHODS = {
+    "node.create", "node.update", "node.delete", "node.clone",
+    "component.insert", "component.create", "icon.insert", "assets.insertImage",
+    "variant.set", "variant.define", "design.animate", "design.interaction",
+    "design.applyTokens", "breakpoint.override.set", "canvas.apply_ops",
+}
+
+
+def _track_recent(store: Store, method: str, params: dict, result: Any) -> None:
+    """记录最近写命令影响的节点 id。"""
+    if method not in _WRITE_METHODS:
+        return
+    ids: list[str] = []
+    if method == "canvas.apply_ops" and isinstance(result, dict):
+        results = result.get("results") or []
+        for sub in results:
+            if not isinstance(sub, dict):
+                continue
+            sub_result = sub.get("result") if isinstance(sub.get("result"), dict) else sub
+            if isinstance(sub_result, dict):
+                for key in ("nodeId", "createdNodeIds"):
+                    value = sub_result.get(key)
+                    if isinstance(value, str):
+                        ids.append(value)
+                    elif isinstance(value, list):
+                        ids.extend(value)
+    elif method == "design.applyTokens":
+        ids.append(store.tree.root.id)
+    elif method == "node.create" and isinstance(result, dict):
+        created = result.get("createdNodeIds") or []
+        ids.extend(created if isinstance(created, list) else [created])
+    else:
+        node_id = params.get("nodeId")
+        if isinstance(node_id, str):
+            ids.append(node_id)
+        elif isinstance(result, dict):
+            for key in ("nodeId", "createdNodeIds"):
+                value = result.get(key)
+                if isinstance(value, str):
+                    ids.append(value)
+                elif isinstance(value, list):
+                    ids.extend(value)
+    store.record_recent(ids)
+
+
+async def _capture_screenshot(store: Store, params: dict) -> dict:
+    """请求已连接画布截取当前渲染,返回 data URL (供多模态模型查看)。"""
+    global _screenshot_seq
+    if not _canvas_sockets:
+        return {
+            "error": "no-canvas",
+            "message": "没有已连接的画布浏览器,无法截图。请基于 canvas.getLayout 的几何报告继续。",
+        }
+    node_id = params.get("nodeId")
+    if node_id is not None and not isinstance(node_id, str):
+        raise CommandError(-32602, "nodeId 必须是字符串")
+    try:
+        max_width = max(320, min(2048, int(params.get("maxWidth", 1280))))
+    except (TypeError, ValueError):
+        max_width = 1280
+
+    _screenshot_seq += 1
+    request_id = f"shot_{_screenshot_seq}"
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future = loop.create_future()
+    _screenshot_pending[request_id] = future
+    await _broadcast_event_await({
+        "event": "canvas.screenshot_request",
+        "id": request_id,
+        "nodeId": node_id,
+        "maxWidth": max_width,
+    })
+    try:
+        payload = await asyncio.wait_for(future, timeout=_SCREENSHOT_TIMEOUT)
+    except asyncio.TimeoutError:
+        return {
+            "error": "timeout",
+            "message": f"画布未在 {_SCREENSHOT_TIMEOUT:g} 秒内返回截图;请基于布局报告继续。",
+        }
+    finally:
+        _screenshot_pending.pop(request_id, None)
+
+    if not isinstance(payload, dict):
+        return {"error": "bad-payload", "message": "画布截图返回格式无效。"}
+    data_url = payload.get("imageDataUrl")
+    if not isinstance(data_url, str) or not data_url.startswith("data:image/"):
+        return {"error": "capture-failed", "message": "画布截图失败。"}
+    if len(data_url) > _MAX_SCREENSHOT_CHARS:
+        return {
+            "error": "too-large",
+            "message": "截图超过大小上限,已丢弃。改用更小的 maxWidth 重试。",
+        }
+    return {
+        "imageDataUrl": data_url,
+        "width": payload.get("width"),
+        "height": payload.get("height"),
+        "nodeId": node_id,
+        "breakpointId": store.tree.activeBreakpoint,
+        "version": store.version,
+    }
+
+_MODEL_HTTP_TIMEOUT = 60.0
+_MODEL_CREATE_TIMEOUT = 45.0
+_MODEL_FIRST_EVENT_TIMEOUT = 45.0
+_MODEL_STREAM_IDLE_TIMEOUT = 30.0
+_MODEL_ROUND_TIMEOUT = 120.0
+_AGENT_TURN_TIMEOUT = 360.0
+
+
+class AgentTimeoutError(RuntimeError):
+    """A bounded agent operation exceeded its deadline."""
+
+
+class AgentClientDisconnected(AgentTimeoutError):
+    """The agent browser disconnected while a turn was in progress."""
+
+
+class _AgentTurnBudget:
+    """Track active generation time while excluding deliberate user pauses."""
+
+    def __init__(self, timeout: float):
+        self.deadline = asyncio.get_running_loop().time() + timeout
+        self.paused_at: float | None = None
+
+    def pause(self) -> None:
+        if self.paused_at is None:
+            self.paused_at = asyncio.get_running_loop().time()
+
+    def resume(self) -> None:
+        if self.paused_at is not None:
+            self.deadline += asyncio.get_running_loop().time() - self.paused_at
+            self.paused_at = None
+
+    def model_round_deadline(self) -> float:
+        now = asyncio.get_running_loop().time()
+        if now >= self.deadline:
+            raise AgentTimeoutError(
+                f"主动生成时间超过 {_AGENT_TURN_TIMEOUT:g} 秒，已停止。请分段生成后重试。"
+            )
+        return min(self.deadline, now + _MODEL_ROUND_TIMEOUT)
+
+
+_agent_turn_budget: ContextVar[_AgentTurnBudget | None] = ContextVar(
+    "agent_turn_budget", default=None
+)
+
+
+async def _execute_command(store: Store, method: str, params: dict) -> Any:
+    """Keep network-backed read tools from blocking the canvas event loop."""
+    if method == "canvas.screenshot":
+        return await _capture_screenshot(store, params)
+    if method == "assets.searchImages":
+        try:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(execute, store, method, params),
+                timeout=_NETWORK_TOOL_TIMEOUT,
+            )
+        except asyncio.TimeoutError as exc:
+            raise AgentTimeoutError(
+                f"素材检索超时（>{_NETWORK_TOOL_TIMEOUT:g} 秒），请缩小关键词后重试。"
+            ) from exc
+        return result
+    result = execute(store, method, params)
+    _track_recent(store, method, params, result)
+    return result
 
 
 def get_store() -> Store:
     global _store
     if _store is None:
-        path = os.environ.get("LF_STATE", str(DEFAULT_STATE))
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        _store = Store(data)
+        configured_state = os.environ.get("LF_STATE")
+        if configured_state:
+            path = Path(configured_state)
+            persist_path = os.environ.get("LF_PROJECT_STATE")
+        else:
+            path = DEFAULT_PROJECT_STATE if DEFAULT_PROJECT_STATE.exists() else DEFAULT_STATE
+            persist_path = os.environ.get("LF_PROJECT_STATE", str(DEFAULT_PROJECT_STATE))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        _store = Store(data, persist_path=persist_path)
     return _store
+
+
+def _finite_number(value: Any, *, minimum: float = -10_000_000, maximum: float = 10_000_000) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number < minimum or number > maximum:
+        return None
+    return number
+
+
+def _sanitize_layout_report(store: Store, message: dict[str, Any]) -> dict[str, Any] | None:
+    """Accept only bounded measurements for the current version and breakpoint."""
+    if type(message.get("version")) is not int or message["version"] != store.version:
+        return None
+    breakpoint_id = message.get("breakpointId")
+    if not isinstance(breakpoint_id, str) or breakpoint_id != store.tree.activeBreakpoint:
+        return None
+    raw_nodes = message.get("nodes")
+    if not isinstance(raw_nodes, dict) or len(raw_nodes) > _MAX_LAYOUT_NODES:
+        return None
+
+    known_ids: set[str] = set()
+    stack = [store.tree.root]
+    while stack:
+        node = stack.pop()
+        known_ids.add(node.id)
+        stack.extend(node.children)
+
+    nodes: dict[str, dict[str, Any]] = {}
+    for node_id, raw in raw_nodes.items():
+        if len(nodes) >= _MAX_LAYOUT_NODES:
+            break
+        if not isinstance(node_id, str) or len(node_id) > 256 or node_id not in known_ids or not isinstance(raw, dict):
+            continue
+        raw_rect = raw.get("rect")
+        if not isinstance(raw_rect, dict):
+            continue
+        rect = {
+            "x": _finite_number(raw_rect.get("x")),
+            "y": _finite_number(raw_rect.get("y")),
+            "width": _finite_number(raw_rect.get("width"), minimum=0),
+            "height": _finite_number(raw_rect.get("height"), minimum=0),
+        }
+        if any(value is None for value in rect.values()):
+            continue
+
+        entry: dict[str, Any] = {"rect": rect}
+        node_type = raw.get("type")
+        if isinstance(node_type, str) and len(node_type) <= 32:
+            entry["type"] = node_type
+        for field in ("clientWidth", "clientHeight", "scrollWidth", "scrollHeight"):
+            value = _finite_number(raw.get(field), minimum=0)
+            if value is not None:
+                entry[field] = value
+        entry["overflowX"] = raw.get("overflowX") is True
+        entry["overflowY"] = raw.get("overflowY") is True
+        nodes[node_id] = entry
+
+    if not nodes:
+        return None
+
+    total_nodes = message.get("totalNodes")
+    if type(total_nodes) is not int or total_nodes < len(nodes):
+        total_nodes = len(nodes)
+    total_nodes = min(total_nodes, 1_000_000)
+    measured_at = _finite_number(message.get("measuredAt"), minimum=0, maximum=10**15)
+    overflow = [
+        {"nodeId": node_id, "overflowX": node["overflowX"], "overflowY": node["overflowY"]}
+        for node_id, node in nodes.items()
+        if node["overflowX"] or node["overflowY"]
+    ]
+    return {
+        "version": store.version,
+        "breakpointId": breakpoint_id,
+        "measuredAt": measured_at,
+        "receivedAt": round(time.time() * 1000),
+        "nodes": nodes,
+        "overflow": overflow,
+        "totalNodes": total_nodes,
+        "measuredNodes": len(nodes),
+        "truncated": bool(message.get("truncated")) or len(raw_nodes) > len(nodes) or total_nodes > len(nodes),
+    }
 
 
 # ---------------------------------------------------------------- REST
@@ -107,10 +377,18 @@ class CommandBody(BaseModel):
 async def command(body: CommandBody):
     store = get_store()
     try:
-        result = execute(store, body.method, body.params)
-        coro = _broadcast_snapshot(store)
-        if coro:
-            await coro
+        version_before = store.version
+        result = await _execute_command(store, body.method, body.params)
+        if store.version != version_before:
+            coro = _broadcast_tree_change(
+                store,
+                body.method,
+                body.params,
+                result,
+                base_version=version_before,
+            )
+            if coro:
+                await coro
         return {"ok": True, "result": result, "version": store.version}
     except CommandError as e:
         return {"ok": False, "error": {"code": e.code, "message": e.message}}
@@ -118,27 +396,208 @@ async def command(body: CommandBody):
 
 # ---------------------------------------------------------------- 广播
 
-def _broadcast_snapshot(store: Store, skip: WebSocket | None = None) -> asyncio.Task | None:
-    """Schedule a non-blocking broadcast. Returns the gather Task or None."""
-    payload = json.dumps({
+async def _send_canvas(ws: WebSocket, payload: str) -> None:
+    try:
+        await asyncio.wait_for(ws.send_text(payload), timeout=_WS_SEND_TIMEOUT)
+    except Exception:
+        _canvas_sockets.discard(ws)
+        try:
+            await asyncio.wait_for(ws.close(code=1011, reason="canvas send timeout"), timeout=0.5)
+        except Exception:
+            pass
+
+
+async def _send_agent_event(ws: WebSocket, event: str, **data: Any) -> None:
+    """Send an agent event without allowing a slow client to stall generation."""
+    payload = json.dumps({"event": event, **data}, ensure_ascii=False)
+    try:
+        await asyncio.wait_for(ws.send_text(payload), timeout=_WS_SEND_TIMEOUT)
+    except asyncio.TimeoutError as exc:
+        raise AgentClientDisconnected("浏览器连接发送超时，已停止本轮生成。") from exc
+    except (WebSocketDisconnect, RuntimeError) as exc:
+        raise AgentClientDisconnected("agent browser disconnected") from exc
+
+
+async def _receive_agent_answer(ws: WebSocket) -> str:
+    """Wait for an explicit answer without charging human think time to the turn."""
+    budget = _agent_turn_budget.get()
+    if budget is not None:
+        budget.pause()
+    try:
+        while True:
+            try:
+                raw = await ws.receive_text()
+            except (WebSocketDisconnect, RuntimeError) as exc:
+                raise AgentClientDisconnected("agent browser disconnected") from exc
+            try:
+                reply = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(reply, dict) and reply.get("type") == "answer":
+                return str(reply.get("text", ""))
+    finally:
+        if budget is not None:
+            budget.resume()
+
+
+def _model_round_deadline() -> float:
+    budget = _agent_turn_budget.get()
+    if budget is not None:
+        return budget.model_round_deadline()
+    return asyncio.get_running_loop().time() + _MODEL_ROUND_TIMEOUT
+
+def _snapshot_event(store: Store) -> dict[str, Any]:
+    return {
         "event": "tree.snapshot",
         "root": store.snapshot()["root"],
         "version": store.version,
         "breakpoints": [b.model_dump() for b in store.tree.breakpoints],
         "activeBreakpoint": store.tree.activeBreakpoint,
-    }, ensure_ascii=False)
+        "designBrief": store.tree.designBrief.model_dump(),
+        "collections": [collection.model_dump() for collection in store.tree.collections],
+    }
 
-    async def _send(ws: WebSocket):
-        try:
-            await ws.send_text(payload)
-        except Exception:
-            _canvas_sockets.discard(ws)
 
+def _node_location(store: Store, node_id: str) -> dict[str, Any] | None:
+    """Return stable insertion metadata for a node in the committed tree."""
+    root = store.tree.root
+    if root.id == node_id:
+        return {"parentId": None, "index": 0}
+
+    def visit(parent) -> dict[str, Any] | None:
+        for index, child in enumerate(parent.children):
+            if child.id == node_id:
+                return {"parentId": parent.id, "index": index}
+            found = visit(child)
+            if found is not None:
+                return found
+        return None
+
+    return visit(root)
+
+
+_DELTA_INSERT_METHODS = {
+    "node.create",
+    "node.clone",
+    "assets.insertImage",
+    "component.insert",
+    "icon.insert",
+}
+_DELTA_UPDATE_METHODS = {
+    "node.update",
+    "variant.set",
+    "variant.define",
+    "design.animate",
+    "design.interaction",
+}
+
+
+def _tree_change_event(
+    store: Store,
+    method: str,
+    params: dict[str, Any],
+    result: Any,
+    *,
+    base_version: int,
+) -> dict[str, Any]:
+    """Describe a committed mutation as a bounded delta when it is unambiguous."""
+    delta: dict[str, Any] = {
+        "event": "tree.delta",
+        "baseVersion": base_version,
+        "version": store.version,
+        "upserts": [],
+        "deletedIds": [],
+        "breakpoints": None,
+        "activeBreakpoint": None,
+        "designBrief": None,
+    }
+
+    if method == "node.delete":
+        node_id = params.get("nodeId")
+        if not isinstance(node_id, str):
+            return _snapshot_event(store)
+        delta["deletedIds"] = [node_id]
+        return delta
+
+    if method == "breakpoint.set":
+        delta["activeBreakpoint"] = store.tree.activeBreakpoint
+        return delta
+
+    if method == "design.brief.set":
+        delta["designBrief"] = store.tree.designBrief.model_dump()
+        return delta
+
+    if method == "breakpoint.override.set":
+        if params.get("breakpointId") != "desktop":
+            delta["breakpoints"] = [b.model_dump() for b in store.tree.breakpoints]
+            return delta
+        node_id = params.get("nodeId")
+        preserve_children = True
+    elif method in _DELTA_INSERT_METHODS:
+        node_id = result.get("nodeId") if isinstance(result, dict) else None
+        preserve_children = False
+    elif method in _DELTA_UPDATE_METHODS:
+        node_id = params.get("nodeId")
+        props = params.get("props") if method == "node.update" else None
+        preserve_children = not (
+            isinstance(props, dict)
+            and any(key == "children" or key.startswith("children.") for key in props)
+        )
+    else:
+        return _snapshot_event(store)
+
+    if not isinstance(node_id, str):
+        return _snapshot_event(store)
+    node = store.get(node_id)
+    location = _node_location(store, node_id)
+    if node is None or location is None:
+        return _snapshot_event(store)
+    delta["upserts"] = [{
+        "node": node.model_dump(),
+        **location,
+        "preserveChildren": preserve_children,
+    }]
+    return delta
+
+
+def _broadcast_event(payload: dict[str, Any], skip: WebSocket | None = None) -> asyncio.Task | None:
+    """Schedule a non-blocking broadcast. Returns the gather Task or None."""
     targets = [ws for ws in _canvas_sockets if ws is not skip]
     if not targets:
         return None
-    # Return the gather coroutine — caller can choose fire-and-forget (create_task) or await directly
-    return asyncio.gather(*[_send(ws) for ws in targets], return_exceptions=True)
+    serialized = json.dumps(payload, ensure_ascii=False)
+
+    return asyncio.gather(*[_send_canvas(ws, serialized) for ws in targets], return_exceptions=True)
+
+
+async def _broadcast_event_await(payload: dict[str, Any], skip: WebSocket | None = None) -> None:
+    """Blocking broadcast — waits until all clients receive the event."""
+    task = _broadcast_event(payload, skip)
+    if task:
+        await task
+
+
+def _broadcast_snapshot(store: Store, skip: WebSocket | None = None) -> asyncio.Task | None:
+    return _broadcast_event(_snapshot_event(store), skip)
+
+
+def _broadcast_tree_change(
+    store: Store,
+    method: str,
+    params: dict[str, Any],
+    result: Any,
+    *,
+    base_version: int,
+    skip: WebSocket | None = None,
+) -> asyncio.Task | None:
+    payload = _tree_change_event(
+        store,
+        method,
+        params,
+        result,
+        base_version=base_version,
+    )
+    return _broadcast_event(payload, skip)
 
 
 async def _broadcast_snapshot_await(store: Store, skip: WebSocket | None = None) -> None:
@@ -148,17 +607,32 @@ async def _broadcast_snapshot_await(store: Store, skip: WebSocket | None = None)
         await coro
 
 
+async def _broadcast_tree_change_await(
+    store: Store,
+    method: str,
+    params: dict[str, Any],
+    result: Any,
+    *,
+    base_version: int,
+    skip: WebSocket | None = None,
+) -> None:
+    coro = _broadcast_tree_change(
+        store,
+        method,
+        params,
+        result,
+        base_version=base_version,
+        skip=skip,
+    )
+    if coro:
+        await coro
+
+
 def _broadcast_agent(event: str, **data: Any) -> None:
     payload = json.dumps({"event": event, **data}, ensure_ascii=False)
 
-    async def _send(ws: WebSocket):
-        try:
-            await ws.send_text(payload)
-        except Exception:
-            _canvas_sockets.discard(ws)
-
     for ws in list(_canvas_sockets):
-        asyncio.create_task(_send(ws))
+        asyncio.create_task(_send_canvas(ws, payload))
 
 
 # ---------------------------------------------------------------- WS: 画布
@@ -169,29 +643,58 @@ async def ws_canvas(ws: WebSocket):
     _canvas_sockets.add(ws)
     store = get_store()
     # 握手:发送当前快照
-    await ws.send_text(json.dumps({
-        "event": "tree.snapshot", "root": store.snapshot()["root"],
-        "version": store.version,
-        "breakpoints": [b.model_dump() for b in store.tree.breakpoints],
-        "activeBreakpoint": store.tree.activeBreakpoint,
-    }, ensure_ascii=False))
+    await asyncio.wait_for(
+        ws.send_text(json.dumps(_snapshot_event(store), ensure_ascii=False)),
+        timeout=_WS_SEND_TIMEOUT,
+    )
     try:
         while True:
-            msg = json.loads(await ws.receive_text())
+            raw_message = await ws.receive_text()
+            if len(raw_message) > _MAX_CANVAS_MESSAGE_CHARS:
+                await ws.close(code=1009, reason="canvas message too large")
+                return
+            msg = json.loads(raw_message)
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("event") == "canvas.layout_report":
+                report = _sanitize_layout_report(store, msg)
+                if report is not None:
+                    store._layout_report = report
+                continue
+            if msg.get("event") == "canvas.screenshot_result":
+                request_id = msg.get("id")
+                future = _screenshot_pending.get(request_id) if isinstance(request_id, str) else None
+                if future is not None and not future.done():
+                    future.set_result(msg)
+                continue
             if msg.get("method"):
                 try:
-                    result = execute(store, msg["method"], msg.get("params") or {})
-                    coro = _broadcast_snapshot(store, skip=ws)
-                    if coro:
-                        await coro
-                    await ws.send_text(json.dumps(
-                        {"jsonrpc": "2.0", "id": msg.get("id"), "result": result},
-                        ensure_ascii=False))
+                    version_before = store.version
+                    result = await _execute_command(store, msg["method"], msg.get("params") or {})
+                    if store.version != version_before:
+                        coro = _broadcast_tree_change(
+                            store,
+                            msg["method"],
+                            msg.get("params") or {},
+                            result,
+                            base_version=version_before,
+                        )
+                        if coro:
+                            await coro
+                    await asyncio.wait_for(
+                        ws.send_text(json.dumps(
+                            {"jsonrpc": "2.0", "id": msg.get("id"), "result": result},
+                            ensure_ascii=False)),
+                        timeout=_WS_SEND_TIMEOUT,
+                    )
                 except CommandError as e:
-                    await ws.send_text(json.dumps({
-                        "jsonrpc": "2.0", "id": msg.get("id"),
-                        "error": {"code": e.code, "message": e.message},
-                    }, ensure_ascii=False))
+                    await asyncio.wait_for(
+                        ws.send_text(json.dumps({
+                            "jsonrpc": "2.0", "id": msg.get("id"),
+                            "error": {"code": e.code, "message": e.message},
+                        }, ensure_ascii=False)),
+                        timeout=_WS_SEND_TIMEOUT,
+                    )
     except WebSocketDisconnect:
         _canvas_sockets.discard(ws)
 
@@ -208,49 +711,220 @@ async def ws_agent(ws: WebSocket):
             if msg.get("type") != "prompt":
                 continue
             await run_agent_turn(store, ws, msg.get("text", ""))
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError, AgentClientDisconnected):
         pass
 
 
 def _tree_outline(node: dict, depth: int = 0) -> dict:
-    """节点树骨架摘要:只保留 id/name/type/children(截断),不超过 ~1500 chars。"""
-    MAX_CHILDREN = 6
-    MAX_DEPTH = 2
-    outline: dict[str, Any] = {"id": node["id"], "name": node.get("name", ""), "type": node.get("type", "")}
+    """Return a valid, information-dense outline instead of a broken JSON slice."""
+    max_children = 18 if depth == 0 else 10
+    max_depth = 3
+    frame = node.get("frame") or {}
+    layout = node.get("layout") or {}
+    outline: dict[str, Any] = {
+        "id": node["id"],
+        "name": node.get("name", ""),
+        "type": node.get("type", ""),
+        "size": [frame.get("width"), frame.get("height")],
+        "units": [frame.get("widthUnit"), frame.get("heightUnit")],
+        "layout": layout.get("direction"),
+    }
+    if node.get("visible") is False:
+        outline["visible"] = False
+    content = node.get("content")
+    if isinstance(content, str) and content:
+        outline["content"] = content[:120]
+    if node.get("src"):
+        outline["media"] = {
+            "source": True,
+            "fit": node.get("objectFit", "cover"),
+            "position": node.get("objectPosition", "50% 50%"),
+        }
     children = node.get("children", [])
-    if children and depth < MAX_DEPTH:
-        trimmed = children[:MAX_CHILDREN]
+    if children and depth < max_depth:
+        trimmed = children[:max_children]
         outline["children"] = [_tree_outline(c, depth + 1) for c in trimmed]
-        if len(children) > MAX_CHILDREN:
-            outline["children"].append({"_more": len(children) - MAX_CHILDREN})
+        if len(children) > max_children:
+            outline["children"].append({"_more": len(children) - max_children})
     elif children:
         outline["childCount"] = len(children)
     return outline
 
 
+def _node_detail(node: dict, *, max_nodes: int = 40, max_depth: int = 4) -> dict:
+    """返回节点完整子树 (含样式/内容),用于 focus 注入。超限时截断。"""
+    budget = {"remaining": max_nodes}
+    return _node_detail_bounded(node, max_depth, budget)
+
+
+def _node_detail_bounded(node: dict, depth: int, budget: dict) -> dict:
+    detail = {k: v for k, v in node.items() if k != "children"}
+    children = node.get("children", [])
+    if children and depth > 0 and budget["remaining"] > 0:
+        budget["remaining"] -= len(children)
+        kept = children
+        if budget["remaining"] < 0:
+            kept = children[: budget["remaining"] + len(children)]
+        if kept:
+            detail["children"] = [
+                _node_detail_bounded(c, depth - 1, budget) for c in kept
+            ]
+        if len(children) > len(kept):
+            detail["_moreChildren"] = len(children) - len(kept)
+    elif children:
+        detail["childCount"] = len(children)
+    return detail
+
+
+def _canvas_context(store: Store) -> dict[str, Any]:
+    """注入: 裁剪过的根 outline + focus 子树 (选择 + 最近变更) + 风格统计。"""
+    snapshot = store.snapshot()
+    root = snapshot.get("root") or {}
+    node_by_id: dict[str, dict] = {}
+    _index_nodes(root, node_by_id)
+
+    focus_ids: list[str] = []
+    seen: set[str] = set()
+    for nid in (store.selection or []) + store.recent_node_ids:
+        if nid not in node_by_id or nid in seen:
+            continue
+        seen.add(nid)
+        focus_ids.append(nid)
+        if len(focus_ids) >= 5:
+            break
+
+    from src.local_framer.quality import summarize_styles
+    return {
+        "version": store.version,
+        "nodeCount": store.tree.count(),
+        "activeBreakpoint": store.tree.activeBreakpoint,
+        "breakpoints": [
+            {
+                "id": bp.id,
+                "width": bp.width,
+                "overrideNodeCount": len(bp.overrides or {}),
+            }
+            for bp in store.tree.breakpoints
+        ],
+        "root": _tree_outline(root),
+        "focus": [
+            {
+                "nodeId": nid,
+                "reason": "selected" if nid in (store.selection or []) else "recently changed",
+                "node": _node_detail(node_by_id[nid]),
+            }
+            for nid in focus_ids
+        ],
+        "styleSummary": summarize_styles(store.tree),
+    }
+
+
+def _index_nodes(node: dict, out: dict[str, dict]) -> None:
+    out[node["id"]] = node
+    for child in node.get("children", []):
+        _index_nodes(child, out)
+
+
+def _panel_tool_result(method: str, result: Any) -> Any:
+    """agent.tool 面板事件用的精简结果 — 不把巨型截图 data URL 发到面板。"""
+    if method == "canvas.screenshot" and isinstance(result, dict) and "imageDataUrl" in result:
+        compact = {k: v for k, v in result.items() if k != "imageDataUrl"}
+        compact["image"] = "data-url-omitted (only sent to the model)"
+        return compact
+    return result
+
+
+def _openai_tool_content(method: str, result: Any) -> Any:
+    """OpenAI 通道的 tool content — 截图转 image_url 多模态块。"""
+    if method == "canvas.screenshot" and isinstance(result, dict) and result.get("imageDataUrl"):
+        return [
+            {
+                "type": "text",
+                "text": (
+                    f"画布截图 {result.get('width')}x{result.get('height')} "
+                    f"nodeId={result.get('nodeId')} breakpoint={result.get('breakpointId')} "
+                    f"version={result.get('version')}"
+                ),
+            },
+            {"type": "image_url", "image_url": {"url": result["imageDataUrl"]}},
+        ]
+    return _trim_tool_result(method, result)
+
+
+def _anthropic_tool_content(method: str, result: Any) -> Any:
+    """Anthropic 通道的 tool_result content — 截图转 base64 image block。"""
+    if method == "canvas.screenshot" and isinstance(result, dict) and result.get("imageDataUrl"):
+        data_url = result["imageDataUrl"]
+        b64 = data_url.split(",", 1)[1] if "," in data_url else data_url
+        media_type = data_url.split(";", 1)[0].replace("data:", "")
+        if media_type not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
+            media_type = "image/jpeg"
+        return [
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": media_type, "data": b64},
+            },
+            {
+                "type": "text",
+                "text": (
+                    f"画布截图 {result.get('width')}x{result.get('height')} "
+                    f"nodeId={result.get('nodeId')} breakpoint={result.get('breakpointId')} "
+                    f"version={result.get('version')}"
+                ),
+            },
+        ]
+    return _trim_tool_result(method, result)
+
+
 def _trim_tool_result(method: str, result: Any) -> str:
-    """对 get_tree 类大 payload 工具结果截断。"""
-    text = json.dumps(result, ensure_ascii=False, default=str)
-    if method in ("canvas.get_tree", "component.list", "breakpoint.list"):
-        return text[:4000]
-    if method == "canvas.get_node":
-        return text[:2000]
-    return text[:8000]
+    """Bound tool context while always returning valid JSON."""
+    compact = result
+    if method == "canvas.get_tree" and isinstance(result, dict):
+        compact = {
+            "version": result.get("version"),
+            "activeBreakpoint": result.get("activeBreakpoint"),
+            "breakpoints": result.get("breakpoints", []),
+            "designBrief": result.get("designBrief", {}),
+            "root": _tree_outline(result["root"]) if isinstance(result.get("root"), dict) else None,
+        }
+    elif method == "canvas.get_node" and isinstance(result, dict):
+        compact = dict(result)
+        compact["children"] = [
+            _tree_outline(child) for child in result.get("children", [])[:20]
+            if isinstance(child, dict)
+        ]
+    text = json.dumps(compact, ensure_ascii=False, default=str)
+    limit = 12_000 if method in {"canvas.get_tree", "canvas.get_node"} else 8_000
+    if len(text) <= limit:
+        return text
+    return json.dumps(
+        {"truncated": True, "characterCount": len(text), "preview": text[: limit - 200]},
+        ensure_ascii=False,
+    )
 
 
 _ACTIVITY_LABELS = {
-    "node.create": "Creating element...",
-    "node.update": "Adjusting...",
-    "node.delete": "Removing element...",
-    "node.clone": "Duplicating...",
-    "component.insert": "Inserting component...",
-    "design.applyTokens": "Applying theme...",
-    "design.animate": "Adding animation...",
-    "design.interaction": "Wiring interaction...",
-    "icon.insert": "Placing icon...",
-    "selection.set": "Selecting...",
-    "history.undo": "Undoing...",
-    "history.redo": "Redoing...",
+    "assets.searchImages": "正在检索开放许可图片…",
+    "assets.insertImage": "正在放置图片…",
+    "canvas.audit": "正在检查视觉与响应式质量…",
+    "canvas.apply_ops": "正在批量构建页面区块…",
+    "canvas.getLayout": "正在读取真实布局尺寸…",
+    "canvas.get_tree": "正在读取画布结构…",
+    "canvas.screenshot": "正在截取画布画面…",
+    "canvas.styles": "正在统计画布样式…",
+    "node.create": "正在创建元素…",
+    "node.update": "正在调整元素…",
+    "node.delete": "正在移除元素…",
+    "node.clone": "正在复制元素…",
+    "component.insert": "正在插入组件…",
+    "design.applyTokens": "正在应用视觉主题…",
+    "design.animate": "正在添加动效…",
+    "design.interaction": "正在连接交互…",
+    "icon.insert": "正在放置图标…",
+    "selection.set": "正在更新选择…",
+    "history.undo": "正在撤销…",
+    "history.redo": "正在重做…",
+    "history.rollback_turn": "正在回滚本轮修改…",
 }
 
 
@@ -284,7 +958,7 @@ def _build_openai_tools() -> list[dict]:
 
 
 def _build_system_prompt(store: Store, snapshot_brief: dict) -> str:
-    """构建 system prompt: base prompt + 组件库 + 设计 tokens + 树 outline。"""
+    """Build context with the explicit brief as the final conflict authority."""
     parts = [SYSTEM_PROMPT]
 
     # 可用组件库
@@ -294,15 +968,23 @@ def _build_system_prompt(store: Store, snapshot_brief: dict) -> str:
         if comps:
             comp_lines = ["\n## AVAILABLE COMPONENTS"]
             for c in comps:
-                comp_lines.append(f"- {c['id']}: {c.get('description', c['name'])}")
+                evidence = " [requires evidenceSource]" if c.get("requiresSource") else ""
+                comp_lines.append(f"- {c['id']}: {c.get('description', c['name'])}{evidence}")
             parts.append("\n".join(comp_lines))
     except Exception:
         pass
 
-    # 设计 tokens
+    brief = store.tree.designBrief.model_dump()
+    use_repository_tokens = bool(
+        isinstance(brief.get("metadata"), dict)
+        and brief["metadata"].get("useRepositoryTokens") is True
+    )
+
+    # Generic repository tokens are opt-in. Injecting them after a brand brief
+    # caused strong recency bias toward the editor's old blue/Inter defaults.
     tokens_path = ROOT / "design_tokens" / "tokens.json"
     try:
-        if tokens_path.exists():
+        if use_repository_tokens and tokens_path.exists():
             tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
             tok_lines = ["\n## DESIGN TOKENS",
                          "These are the project's design tokens. Use them as your starting palette and scale.",
@@ -312,7 +994,7 @@ def _build_system_prompt(store: Store, snapshot_brief: dict) -> str:
             if isinstance(c, dict):
                 dark = c.get("dark", {})
                 if dark:
-                    tok_lines.append("### Dark mode palette (active)")
+                    tok_lines.append("### Available dark palette (use only when the project brief calls for dark mode)")
                     tok_lines.append(f"Background: {dark.get('background')}")
                     tok_lines.append(f"Surface: {dark.get('surface')} / Surface alt: {dark.get('surfaceAlt')}")
                     tok_lines.append(f"Text primary: {dark.get('textPrimary')} / secondary: {dark.get('textSecondary')} / muted: {dark.get('textMuted')}")
@@ -367,24 +1049,115 @@ def _build_system_prompt(store: Store, snapshot_brief: dict) -> str:
     except Exception:
         pass
 
-    # 画布树
-    parts.append("\n## CURRENT CANVAS\n" + json.dumps(snapshot_brief, ensure_ascii=False, default=str))
+    canvas_json = {
+        k: v for k, v in snapshot_brief.items()
+        if k not in ("focus", "styleSummary")
+    }
+    parts.append("\n## CURRENT CANVAS\n" + json.dumps(canvas_json, ensure_ascii=False, default=str))
+
+    focus_items = snapshot_brief.get("focus") or []
+    if focus_items:
+        focus_block = ["\n## CONTEXT FOCUS — 当前正在编辑的节点 (含完整样式/内容)"]
+        for item in focus_items:
+            focus_block.append(f"### {item.get('nodeId')} ({item.get('reason', '')})")
+            focus_block.append(json.dumps(item.get("node", {}), ensure_ascii=False, default=str))
+        parts.append("\n".join(focus_block))
+
+    style_summary = snapshot_brief.get("styleSummary") or {}
+    if style_summary.get("hasStyles"):
+        style_block = [
+            "\n## CURRENT CANVAS STYLE SUMMARY",
+            "这是项目当前实际使用的样式统计 (频率排序)。更新或新建节点时优先复用这些值;"
+            "只有在设计简报明确要求时才引入新值。",
+            json.dumps(style_summary, ensure_ascii=False, default=str),
+        ]
+        parts.append("\n".join(style_block))
+
+    parts.append(
+        "\n## PROJECT DESIGN BRIEF - FINAL AUTHORITY\n"
+        "Compile one project-specific Design Contract from this persisted brief. "
+        "If any earlier recipe, example, or fallback conflicts with an explicit "
+        "palette, font, radius, theme, content, reference, or constraint here, the "
+        "brief wins. Do not silently add unsupported evidence or generic SaaS motifs.\n"
+        + json.dumps(brief, ensure_ascii=False, default=str)
+    )
     return "\n\n".join(parts)
+
+
+async def _create_model_stream(create_coro: Any, *, deadline: float) -> Any:
+    """Bound SDK request creation independently from the subsequent stream."""
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise AgentTimeoutError("模型本轮执行超时，请缩小生成范围后重试。")
+    try:
+        return await asyncio.wait_for(
+            create_coro,
+            timeout=min(_MODEL_CREATE_TIMEOUT, remaining),
+        )
+    except asyncio.TimeoutError as exc:
+        raise AgentTimeoutError(
+            f"模型连接超时（>{min(_MODEL_CREATE_TIMEOUT, remaining):g} 秒），请重试。"
+        ) from exc
+
+
+async def _iterate_model_stream(stream: Any, *, deadline: float):
+    """Yield model events with first-byte, idle, and whole-round deadlines."""
+    iterator = stream.__aiter__()
+    first_event = True
+    while True:
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise AgentTimeoutError("模型本轮执行超时，请缩小生成范围后重试。")
+        event_timeout = _MODEL_FIRST_EVENT_TIMEOUT if first_event else _MODEL_STREAM_IDLE_TIMEOUT
+        try:
+            event = await asyncio.wait_for(
+                iterator.__anext__(),
+                timeout=min(event_timeout, remaining),
+            )
+        except StopAsyncIteration:
+            return
+        except asyncio.TimeoutError as exc:
+            if asyncio.get_running_loop().time() >= deadline:
+                message = "模型本轮执行超时，请缩小生成范围后重试。"
+            elif first_event:
+                message = f"模型首个响应超时（>{event_timeout:g} 秒），请重试。"
+            else:
+                message = f"模型响应停滞（>{event_timeout:g} 秒无新内容），请重试。"
+            raise AgentTimeoutError(message) from exc
+        first_event = False
+        yield event
 
 
 async def run_agent_turn(store: Store, ws: WebSocket, user_text: str) -> None:
     """一次 agent 对话轮:streaming 工具调用 → 执行 → 结果回传 → 直到收尾。"""
+    budget = _AgentTurnBudget(_AGENT_TURN_TIMEOUT)
+    budget_token = _agent_turn_budget.set(budget)
+    # 消息级回滚基线:本轮开始前拍快照,失败/不满可回滚
+    store.snapshot_turn_baseline()
     try:
         await _run_agent_turn_inner(store, ws, user_text)
-    except Exception as e:  # noqa: BLE001 — 任何异常都回传面板,不挂断连接
-        import traceback
-        traceback.print_exc()
+    except AgentClientDisconnected:
+        raise
+    except asyncio.TimeoutError:
         try:
-            await ws.send_text(json.dumps(
-                {"event": "agent.error", "text": f"agent 调用失败: {type(e).__name__}: {e}"},
-                ensure_ascii=False))
+            await _send_agent_event(
+                ws,
+                "agent.error",
+                text=f"本轮生成超过 {_AGENT_TURN_TIMEOUT:g} 秒，已停止。请分段生成后重试。",
+            )
         except Exception:
             pass
+    except Exception as e:  # noqa: BLE001 — 任何异常都回传面板,不挂断连接
+        if not isinstance(e, AgentTimeoutError):
+            import traceback
+            traceback.print_exc()
+        try:
+            prefix = "" if isinstance(e, AgentTimeoutError) else f"agent 调用失败: {type(e).__name__}: "
+            await _send_agent_event(ws, "agent.error", text=f"{prefix}{e}")
+        except Exception:
+            pass
+    finally:
+        _agent_turn_budget.reset(budget_token)
 
 
 async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str) -> None:
@@ -392,28 +1165,31 @@ async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str) -> 
     model = os.environ.get("LF_MODEL", "claude-opus-5")
     has_key = bool(os.environ.get("LOCAL_FRAMER_API_KEY"))
     if not has_key:
-        await ws.send_text(json.dumps(
-            {"event": "agent.error",
-             "text": "缺少 LOCAL_FRAMER_API_KEY (见 README 配置 Agent 密钥)"},
-            ensure_ascii=False))
+        await _send_agent_event(
+            ws,
+            "agent.error",
+            text="缺少 LOCAL_FRAMER_API_KEY (见 README 配置 Agent 密钥)",
+        )
         return
 
     if model.startswith("gpt-") or model.startswith("o"):  # OpenAI 格式模型 → OpenAI 通道
         try:
             from openai import AsyncOpenAI  # noqa: F811
         except ImportError:
-            await ws.send_text(json.dumps(
-                {"event": "agent.error", "text": "缺少 openai SDK (pip install openai)"},
-                ensure_ascii=False))
+            await _send_agent_event(
+                ws, "agent.error", text="缺少 openai SDK (pip install openai)"
+            )
             return
         await _run_agent_turn_openai(store, ws, user_text)
     else:
         try:
             from anthropic import AsyncAnthropic  # noqa: F811
         except ImportError:
-            await ws.send_text(json.dumps(
-                {"event": "agent.error", "text": "缺少 anthropic SDK (pip install -r requirements.txt)"},
-                ensure_ascii=False))
+            await _send_agent_event(
+                ws,
+                "agent.error",
+                text="缺少 anthropic SDK (pip install -r requirements.txt)",
+            )
             return
         await _run_agent_turn_anthropic(store, ws, user_text)
 
@@ -425,14 +1201,16 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
     client = AsyncOpenAI(
         api_key=os.environ.get("LOCAL_FRAMER_API_KEY"),
         base_url=os.environ.get("LOCAL_FRAMER_BASE_URL") or None,
+        timeout=_MODEL_HTTP_TIMEOUT,
+        max_retries=0,
     )
     model = os.environ.get("LF_MODEL", "gpt-5.6-sol")
-    # 推理强度:low | medium | high | xhigh (Codex 端点支持 xhigh)
-    reasoning_effort = os.environ.get("LF_REASONING_EFFORT", "xhigh")
+    # Medium is fast enough for interactive design. Empty output retries step down
+    # further instead of repeatedly spending the full reasoning budget.
+    reasoning_effort = os.environ.get("LF_REASONING_EFFORT", "medium")
     openai_tools = _build_openai_tools()
 
-    snapshot = store.snapshot()
-    snapshot_brief: dict = {"root": _tree_outline(snapshot["root"])}
+    snapshot_brief = _canvas_context(store)
     system_prompt = _build_system_prompt(store, snapshot_brief)
 
     messages: list[dict] = [
@@ -442,27 +1220,42 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
 
     def _refresh_snapshot() -> None:
         nonlocal snapshot_brief, system_prompt
-        s = store.snapshot()
-        snapshot_brief = {"root": _tree_outline(s["root"])}
+        snapshot_brief = _canvas_context(store)
         system_prompt = _build_system_prompt(store, snapshot_brief)
         messages[0] = {"role": "system", "content": system_prompt}
 
     max_turns = 25
+    consecutive_empty_rounds = 0
+    image_search_count = 0
     for _turn in range(max_turns):
-        stream = await client.chat.completions.create(
-            model=model,
-            max_tokens=8192,
-            reasoning_effort=reasoning_effort,
-            messages=messages,
-            tools=openai_tools,
-            stream=True,
+        round_number = _turn + 1
+        await _send_agent_event(
+            ws,
+            "agent.activity",
+            method="agent.model",
+            nodeIds=[],
+            hint=f"第 {round_number} 轮：正在规划下一步…",
+            phase="model",
+            round=round_number,
+        )
+        deadline = _model_round_deadline()
+        stream = await _create_model_stream(
+            client.chat.completions.create(
+                model=model,
+                max_tokens=16384,
+                reasoning_effort=reasoning_effort,
+                messages=messages,
+                tools=openai_tools,
+                stream=True,
+            ),
+            deadline=deadline,
         )
 
         text_parts: list[str] = []
         tool_calls: dict[int, dict] = {}
         finish_reason: str | None = None
 
-        async for chunk in stream:
+        async for chunk in _iterate_model_stream(stream, deadline=deadline):
             if not chunk.choices:
                 continue
             if chunk.choices[0].finish_reason:
@@ -472,11 +1265,11 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
                 continue
             if delta.content:
                 text_parts.append(delta.content)
-                await ws.send_text(json.dumps(
-                    {"event": "agent.text", "text": delta.content}, ensure_ascii=False))
+                await _send_agent_event(ws, "agent.text", text=delta.content)
             if getattr(delta, "reasoning_content", None):
-                await ws.send_text(json.dumps(
-                    {"event": "agent.thinking", "text": delta.reasoning_content}, ensure_ascii=False))
+                await _send_agent_event(
+                    ws, "agent.thinking", text=delta.reasoning_content
+                )
             if delta.tool_calls:
                 for tc in delta.tool_calls:
                     idx = tc.index
@@ -491,8 +1284,10 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
                             tool_calls[idx]["arguments"] += tc.function.arguments
 
         if tool_calls:
+            consecutive_empty_rounds = 0
             assistant_content = "".join(text_parts) or None
             assistant_tool_calls: list[dict] = []
+            tool_messages: list[dict] = []
             pending_answer: str | None = None
 
             for idx in sorted(tool_calls.keys()):
@@ -512,38 +1307,71 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
 
                 # 广播 activity 事件
                 activity_hint = _activity_hint(method, params)
-                await ws.send_text(json.dumps(
-                    {"event": "agent.activity", "method": method, "nodeIds": activity_hint,
-                     "hint": _ACTIVITY_LABELS.get(method, method)}, ensure_ascii=False))
-                await asyncio.sleep(0.15)
+                await _send_agent_event(
+                    ws,
+                    "agent.activity",
+                    method=method,
+                    nodeIds=activity_hint,
+                    hint=_ACTIVITY_LABELS.get(method, method),
+                    phase="tool",
+                    round=round_number,
+                )
 
                 try:
-                    result = execute(store, method, params)
-                    await _broadcast_snapshot_await(store)
-                    await ws.send_text(json.dumps(
-                        {"event": "agent.tool", "method": method, "params": params,
-                         "result": result}, ensure_ascii=False))
+                    version_before = store.version
+                    if method == "assets.searchImages" and image_search_count >= 2:
+                        result = {
+                            "query": params.get("query", ""),
+                            "images": [],
+                            "searchBudgetExhausted": True,
+                            "instruction": "Use an earlier result or continue building without another search.",
+                        }
+                    else:
+                        result = await _execute_command(store, method, params)
+                        if method == "assets.searchImages":
+                            image_search_count += 1
+                    if store.version != version_before:
+                        await _broadcast_tree_change_await(
+                            store,
+                            method,
+                            params,
+                            result,
+                            base_version=version_before,
+                        )
+                    await _send_agent_event(
+                        ws,
+                        "agent.tool",
+                        method=method,
+                        params=params,
+                        result=_panel_tool_result(method, result),
+                        round=round_number,
+                    )
 
                     # --- design.askUser ---
                     if isinstance(result, dict) and result.get("action") == "askUser":
-                        await ws.send_text(json.dumps(
-                            {"event": "agent.askUser",
-                             "question": result.get("question", ""),
-                             "options": result.get("options", [])},
-                            ensure_ascii=False))
-                        while True:
-                            reply = json.loads(await ws.receive_text())
-                            if reply.get("type") == "answer":
-                                pending_answer = reply.get("text", "")
-                                break
+                        await _send_agent_event(
+                            ws,
+                            "agent.askUser",
+                            question=result.get("question", ""),
+                            options=result.get("options", []),
+                        )
+                        pending_answer = await _receive_agent_answer(ws)
 
-                    messages.append({
+                    tool_messages.append({
                         "role": "tool",
                         "tool_call_id": tc["id"],
-                        "content": _trim_tool_result(method, result),
+                        "content": _openai_tool_content(method, result),
                     })
                 except CommandError as e:
-                    messages.append({
+                    await _send_agent_event(
+                        ws,
+                        "agent.toolError",
+                        method=method,
+                        params=params,
+                        message=e.message,
+                        round=round_number,
+                    )
+                    tool_messages.append({
                         "role": "tool",
                         "tool_call_id": tc["id"],
                         "content": f"命令失败: {e.message}",
@@ -555,6 +1383,7 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
             if assistant_tool_calls:
                 assistant_msg["tool_calls"] = assistant_tool_calls
             messages.append(assistant_msg)
+            messages.extend(tool_messages)
 
             if pending_answer:
                 messages.append({"role": "user", "content": f"[用户回答] {pending_answer}"})
@@ -563,22 +1392,34 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
         # 无工具调用 → 收尾;若推理吞掉全部预算产生空输出则提示重试
         final_text = "".join(text_parts)
         if not final_text and not tool_calls:
+            consecutive_empty_rounds += 1
+            if reasoning_effort in {"high", "xhigh"}:
+                reasoning_effort = "medium"
+            elif reasoning_effort == "medium":
+                reasoning_effort = "low"
+            if consecutive_empty_rounds >= 3:
+                raise AgentTimeoutError(
+                    "模型连续三轮未产生工具调用，已停止空转。请直接重试当前生成请求。"
+                )
             if finish_reason == "length":
                 messages.append({"role": "user",
-                                 "content": "[上一轮推理耗尽输出预算,未产生任何结果。请直接调用工具或给出简洁结论,不要再长篇思考。]"})
+                                 "content": "[上一轮推理耗尽输出预算。推理强度已自动降低。现在必须直接调用写工具，不要重复计划或搜索。]"})
             else:
                 messages.append({"role": "user",
-                                 "content": "[你上一轮未输出任何内容,请直接回复或调用工具。]"})
+                                 "content": "[上一轮没有输出。现在必须直接调用写工具，不要重复计划或搜索。]"})
             continue  # 空输出重试,由 max_turns 兜底
         messages.append({"role": "assistant", "content": final_text})
-        await ws.send_text(json.dumps(
-            {"event": "agent.done", "text": final_text, "version": store.version},
-            ensure_ascii=False))
+        await _send_agent_event(
+            ws, "agent.done", text=final_text, version=store.version
+        )
         return
 
-    await ws.send_text(json.dumps(
-        {"event": "agent.done", "text": "已达最大生成轮数,请缩小改动范围。",
-         "version": store.version}, ensure_ascii=False))
+    await _send_agent_event(
+        ws,
+        "agent.done",
+        text="已达最大生成轮数,请缩小改动范围。",
+        version=store.version,
+    )
 
 
 async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str) -> None:
@@ -588,6 +1429,8 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str)
     client = AsyncAnthropic(
         api_key=os.environ.get("LOCAL_FRAMER_API_KEY"),
         base_url=os.environ.get("LOCAL_FRAMER_BASE_URL") or None,
+        timeout=_MODEL_HTTP_TIMEOUT,
+        max_retries=0,
     )
     model = os.environ.get("LF_MODEL", "claude-opus-5")
     messages: list[dict] = [
@@ -595,44 +1438,58 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str)
     ]
 
     # 无状态代理:每次先把当前画布发给模型,让它有上下文
-    snapshot = store.snapshot()
-    snapshot_brief: dict = {"root": _tree_outline(snapshot["root"])}
+    snapshot_brief = _canvas_context(store)
     system_context = _build_system_prompt(store, snapshot_brief)
 
     def _refresh_snapshot() -> None:
         nonlocal snapshot_brief, system_context
-        s = store.snapshot()
-        snapshot_brief = {"root": _tree_outline(s["root"])}
+        snapshot_brief = _canvas_context(store)
         system_context = _build_system_prompt(store, snapshot_brief)
 
     max_turns = 25
+    consecutive_empty_rounds = 0
+    image_search_count = 0
     for _turn in range(max_turns):
-        stream = await client.messages.create(
-            model=model,
-            max_tokens=8192,
-            thinking={"type": "enabled", "budget_tokens": 2048},
-            system=system_context,
-            tools=PROTOCOL_TOOLS,
-            messages=messages,
-            stream=True,
+        round_number = _turn + 1
+        await _send_agent_event(
+            ws,
+            "agent.activity",
+            method="agent.model",
+            nodeIds=[],
+            hint=f"第 {round_number} 轮：正在规划下一步…",
+            phase="model",
+            round=round_number,
+        )
+        deadline = _model_round_deadline()
+        stream = await _create_model_stream(
+            client.messages.create(
+                model=model,
+                max_tokens=8192,
+                thinking={"type": "enabled", "budget_tokens": 2048},
+                system=system_context,
+                tools=PROTOCOL_TOOLS,
+                messages=messages,
+                stream=True,
+            ),
+            deadline=deadline,
         )
 
         text_parts: list[str] = []
         tool_inputs: dict[int, dict] = {}
-        async for event in stream:
+        async for event in _iterate_model_stream(stream, deadline=deadline):
             if event.type == "content_block_delta":
                 if event.delta.type == "text_delta":
                     text_parts.append(event.delta.text)
-                    await ws.send_text(json.dumps(
-                        {"event": "agent.text", "text": event.delta.text}, ensure_ascii=False))
+                    await _send_agent_event(ws, "agent.text", text=event.delta.text)
                 elif event.delta.type == "input_json_delta":
                     tool_inputs.setdefault(
                         event.index,
                         {"partial": "", "name": "", "index": event.index},
                     )["partial"] += event.delta.partial_json
                 elif event.delta.type == "thinking_delta":
-                    await ws.send_text(json.dumps(
-                        {"event": "agent.thinking", "text": event.delta.thinking}, ensure_ascii=False))
+                    await _send_agent_event(
+                        ws, "agent.thinking", text=event.delta.thinking
+                    )
                 elif event.delta.type == "signature_delta":
                     pass  # signature is internal, don't stream
             elif event.type == "content_block_start":
@@ -661,6 +1518,7 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str)
             tool_blocks.append((index, method, params))
 
         if tool_blocks:
+            consecutive_empty_rounds = 0
             # assistant 消息:文本 + tool_use 块
             assistant_content: list[dict] = []
             # user 消息:tool_result 块 (Anthropic 协议要求 tool_result 在 user role)
@@ -678,34 +1536,66 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str)
                 try:
                     # 广播 activity 事件 — 画布高亮受影响的节点
                     activity_hint = _activity_hint(name, params)
-                    await ws.send_text(json.dumps(
-                        {"event": "agent.activity", "method": name, "nodeIds": activity_hint,
-                         "hint": _ACTIVITY_LABELS.get(name, name)}, ensure_ascii=False))
-                    # 短暂延迟让画布渲染高亮 (200ms)
-                    await asyncio.sleep(0.15)
-                    result = execute(store, name, params)
-                    await _broadcast_snapshot_await(store)
-                    await ws.send_text(json.dumps(
-                        {"event": "agent.tool", "method": name, "params": params,
-                         "result": result}, ensure_ascii=False))
+                    await _send_agent_event(
+                        ws,
+                        "agent.activity",
+                        method=name,
+                        nodeIds=activity_hint,
+                        hint=_ACTIVITY_LABELS.get(name, name),
+                        phase="tool",
+                        round=round_number,
+                    )
+                    version_before = store.version
+                    if name == "assets.searchImages" and image_search_count >= 2:
+                        result = {
+                            "query": params.get("query", ""),
+                            "images": [],
+                            "searchBudgetExhausted": True,
+                            "instruction": "Use an earlier result or continue building without another search.",
+                        }
+                    else:
+                        result = await _execute_command(store, name, params)
+                        if name == "assets.searchImages":
+                            image_search_count += 1
+                    if store.version != version_before:
+                        await _broadcast_tree_change_await(
+                            store,
+                            name,
+                            params,
+                            result,
+                            base_version=version_before,
+                        )
+                    await _send_agent_event(
+                        ws,
+                        "agent.tool",
+                        method=name,
+                        params=params,
+                        result=_panel_tool_result(name, result),
+                        round=round_number,
+                    )
                     # --- design.askUser: 暂停,发事件,等用户回答 ---
                     if isinstance(result, dict) and result.get("action") == "askUser":
-                        await ws.send_text(json.dumps(
-                            {"event": "agent.askUser",
-                             "question": result.get("question", ""),
-                             "options": result.get("options", [])},
-                            ensure_ascii=False))
-                        while True:
-                            reply = json.loads(await ws.receive_text())
-                            if reply.get("type") == "answer":
-                                pending_answer = reply.get("text", "")
-                                break
+                        await _send_agent_event(
+                            ws,
+                            "agent.askUser",
+                            question=result.get("question", ""),
+                            options=result.get("options", []),
+                        )
+                        pending_answer = await _receive_agent_answer(ws)
                     user_content.append({
                         "type": "tool_result",
                         "tool_use_id": f"tool_{index}",
-                        "content": _trim_tool_result(name, result),
+                        "content": _anthropic_tool_content(name, result),
                     })
                 except CommandError as e:
+                    await _send_agent_event(
+                        ws,
+                        "agent.toolError",
+                        method=name,
+                        params=params,
+                        message=e.message,
+                        round=round_number,
+                    )
                     user_content.append({
                         "type": "tool_result",
                         "tool_use_id": f"tool_{index}",
@@ -726,15 +1616,35 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str)
 
         # 无工具调用 → 收尾
         final_text = "".join(text_parts)
+        if not final_text:
+            consecutive_empty_rounds += 1
+            if consecutive_empty_rounds >= 3:
+                raise AgentTimeoutError(
+                    "模型连续三轮未产生工具调用，已停止空转。请直接重试当前生成请求。"
+                )
+            retry_instruction = (
+                "[上一轮没有输出。现在必须直接调用写工具或给出简洁结论，不要重复计划。]"
+            )
+            previous_content = messages[-1].get("content") if messages else None
+            if messages and messages[-1].get("role") == "user" and isinstance(previous_content, str):
+                messages[-1]["content"] = f"{previous_content}\n{retry_instruction}"
+            elif messages and messages[-1].get("role") == "user" and isinstance(previous_content, list):
+                previous_content.append({"type": "text", "text": retry_instruction})
+            else:
+                messages.append({"role": "user", "content": retry_instruction})
+            continue
         messages.append({"role": "assistant", "content": final_text})
-        await ws.send_text(json.dumps(
-            {"event": "agent.done", "text": final_text, "version": store.version},
-            ensure_ascii=False))
+        await _send_agent_event(
+            ws, "agent.done", text=final_text, version=store.version
+        )
         return
 
-    await ws.send_text(json.dumps(
-        {"event": "agent.done", "text": "已达最大生成轮数,请缩小改动范围。",
-         "version": store.version}, ensure_ascii=False))
+    await _send_agent_event(
+        ws,
+        "agent.done",
+        text="已达最大生成轮数,请缩小改动范围。",
+        version=store.version,
+    )
 
 
 # ---------------------------------------------------------------- 静态托管

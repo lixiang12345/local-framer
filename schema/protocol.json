@@ -4,7 +4,9 @@
   "transport": "json-rpc 2.0 over WebSocket",
   "description": "画布与 agent 之间的统一协议。方法 = 命令,通知 = 事件。",
   "events": {
+    "canvas.layout_report": "画布向服务端上报真实 DOM 测量 {version, breakpointId, nodes, overflow, measuredAt}",
     "tree.snapshot": "节点树整树快照广播 {root, version}",
+    "tree.delta": "增量节点广播 {baseVersion, version, upserts, deletedIds, breakpoints, activeBreakpoint}",
     "agent.text": "agent 流式文本 {text}",
     "agent.thinking": "agent 思考流 {text}",
     "agent.activity": "agent 正在执行的方法 {method, nodeIds, hint}",
@@ -41,11 +43,60 @@
       }
     },
     {
+      "name": "assets.searchImages",
+      "description": "从 Openverse 检索可复用的开放许可图片",
+      "params": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "具体的图片主题、场景、主体与风格"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "default": 6
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "breakpoint.list",
       "description": "列出响应式断点",
       "params": {
         "type": "object",
         "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "breakpoint.override.set",
+      "description": "设置节点在指定响应式断点下的属性覆盖",
+      "params": {
+        "type": "object",
+        "properties": {
+          "breakpointId": {
+            "type": "string",
+            "description": "desktop | tablet | mobile"
+          },
+          "nodeId": {
+            "type": "string"
+          },
+          "props": {
+            "type": "object",
+            "description": "该断点下的节点点路径覆盖"
+          }
+        },
+        "required": [
+          "breakpointId",
+          "nodeId",
+          "props"
+        ],
         "additionalProperties": false
       }
     },
@@ -63,6 +114,69 @@
         "required": [
           "breakpointId"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "canvas.apply_ops",
+      "description": "原子执行一组画布写操作 (一次版本、一次撤销、失败全部回滚)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "ops": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "按顺序原子执行的画布写操作。任一失败则全部回滚。",
+            "items": {
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "description": "写命令,如 node.create / node.update / node.delete"
+                },
+                "params": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "method",
+                "params"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "ops"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "canvas.audit",
+      "description": "运行确定性设计质量检查 (响应式、对比度、溢出、重复 id 等)",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "canvas.getLayout",
+      "description": "读取浏览器测量的节点矩形与真实 overflow 报告",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "description": "可选,只返回指定节点及其 overflow;缺失 id 会列入 missingNodeIds"
+          }
+        },
         "additionalProperties": false
       }
     },
@@ -93,6 +207,103 @@
       }
     },
     {
+      "name": "canvas.styles",
+      "description": "返回画布当前实际使用的样式统计 (颜色/字体/字号/圆角/间距),新样式应优先复用这些值。",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cms.collection.list",
+      "description": "读取 CMS collections、variables 与 items",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cms.collection.upsert",
+      "description": "创建或更新 CMS collection 与变量契约",
+      "params": {
+        "type": "object",
+        "properties": {
+          "collectionId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "variables": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "image",
+                    "richtext",
+                    "link"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "name",
+          "variables"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cms.item.upsert",
+      "description": "按 variable id 创建或更新 CMS item",
+      "params": {
+        "type": "object",
+        "properties": {
+          "collection": {
+            "type": "string",
+            "description": "collection id 或精确 name"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "collection",
+          "values"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "component.create",
       "description": "把画布上的节点提升为可复用组件",
       "params": {
@@ -119,7 +330,7 @@
     },
     {
       "name": "component.insert",
-      "description": "从设计系统组件库插入组件实例",
+      "description": "从组件库插入可参数化结构 recipe,并在一次操作中应用内容 slots 与项目语义 tokens",
       "params": {
         "type": "object",
         "properties": {
@@ -129,6 +340,26 @@
           },
           "parentId": {
             "type": "string"
+          },
+          "props": {
+            "type": "object",
+            "description": "组件根节点点路径覆盖"
+          },
+          "slots": {
+            "type": "object",
+            "description": "按 recipe 原始 slot id 或语义 name 覆盖内容/图片/样式,如 {'hero-title': {'content':'...'}}",
+            "additionalProperties": {
+              "type": "object"
+            }
+          },
+          "tokens": {
+            "type": "object",
+            "description": "可选语义 token: action, ink, muted, paper, surface, border, fontFamily, radius",
+            "additionalProperties": true
+          },
+          "evidenceSource": {
+            "type": "string",
+            "description": "quote/testimonial 等证据型 recipe 的可验证来源 URL 或 brief 引用"
           }
         },
         "required": [
@@ -253,6 +484,33 @@
       }
     },
     {
+      "name": "design.brief.get",
+      "description": "读取持久化的项目 DesignBrief",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "design.brief.set",
+      "description": "设置持久化的项目 DesignBrief",
+      "params": {
+        "type": "object",
+        "properties": {
+          "brief": {
+            "type": "object",
+            "description": "持久化项目设计上下文: objective, audience, brand, pageType, visualDirection, density, motionLevel, references, constraints 等。",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "brief"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "design.interaction",
       "description": "给节点添加 hover/tap 交互效果 (scale/shift/opacity/glow)",
       "params": {
@@ -310,6 +568,15 @@
     {
       "name": "history.redo",
       "description": "重做",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "history.rollback_turn",
+      "description": "把画布回滚到本轮 agent 开始前的状态 (消息级回滚),撤销本轮全部修改。",
       "params": {
         "type": "object",
         "properties": {},
@@ -395,12 +662,25 @@
               "Frame",
               "Stack",
               "Text",
+              "RichText",
               "Image",
               "Vector",
               "Component",
-              "Icon"
+              "ComponentInstance",
+              "Icon",
+              "Shape",
+              "Video",
+              "Embed",
+              "Link",
+              "FormPlainTextInput",
+              "FormTextArea",
+              "FormCheckbox",
+              "FormRadio",
+              "FormSelect",
+              "FixedOverlay",
+              "RelativeOverlay"
             ],
-            "description": "节点类型。Stack=自动布局容器, Text=文本, Frame=普通容器/矩形, Image=图片, Vector=矢量, Component=组件实例, Icon=图标"
+            "description": "节点类型。首选 Frame + layout.direction 表达容器/Stack/Grid；首选 htmlTag 表达 section/nav/header/footer/button/form/label；href/target 是任意可视节点的链接能力。Stack/Text/Link 是兼容别名。ComponentInstance 表示可通过 controls/variant 覆盖的组件实例。RichText、表单输入、FixedOverlay/RelativeOverlay 是有独立运行时行为的节点。Image/Vector/Shape/Video/Embed 是本地媒体原语，Icon=图标"
           },
           "parentId": {
             "type": "string",
@@ -408,7 +688,7 @@
           },
           "props": {
             "type": "object",
-            "description": "节点属性。关键字段: name(str), frame{x,y,width,height}, layout{direction: horizontal|vertical|grid|none, gap, padding{top,right,bottom,left}, margin{top,right,bottom,left}, position: relative|absolute|fixed|sticky, aspectRatio: float (e.g. 1.778 for 16/9), scrollBehavior: none|parallax|reveal, align: start|center|end|stretch, justify: start|center|end|space-between, wrap: bool}, style{fills: [{color, opacity}], borderRadius, opacity, zIndex (int), corners{tl,tr,br,bl}: 四角独立圆角 (px), borderSides{top,right,bottom,left}: 四边独立颜色, borderWidths{tl,tr,br,bl}: 四边独立宽度, shadows: [{offsetX,offsetY,blur,spread,color,inset}], 支持多重阴影+内阴影, blendMode: normal|multiply|screen|overlay, layerBlur (float px), backdropBlur (float px), textShadow{offsetX,offsetY,blur,color}, clipPath: \"circle(50%)\" | \"polygon(0 0,100% 0,50% 100%)\", transform3D{rotateX,rotateY,rotateZ,perspective,translateZ}, overflow: visible|hidden|scroll}, content(str, Text 节点正文), constraints{grow: bool}, animation{type fade|slide|scale|rotate, duration, delay, easing}, interaction{type: shift|scale|opacity|glow, value, duration, delay, easing}"
+            "description": "节点属性。关键字段: name(str), frame{x,y,width,height}, layout{direction: horizontal|vertical|grid|none, gap, padding{top,right,bottom,left}, margin{top,right,bottom,left}, position: relative|absolute|fixed|sticky, frame.widthUnit/frame.heightUnit: px|%|vw|vh|hug|fill, aspectRatio: float (e.g. 1.778 for 16/9), scrollBehavior: none|parallax|reveal, align: start|center|end|stretch, justify: start|center|end|space-between, wrap: bool}, visible(bool, supports breakpoint overrides), objectFit: cover|contain|fill|none|scale-down, objectPosition(str, CSS position such as '65% 40%'), fillImagePositionX/fillImagePositionY: left|center|right|top|bottom|百分比, htmlTag: div|section|header|footer|main|nav|article|aside|form|button|label|figure|figcaption|span|p|h1-h6|a (semantic attribute, not a new type), semanticRole/ariaLabel for accessibility, href/target for links on any visual node, altText for media, style{fills: [{color, opacity}] (element background only; never text color), text{fontFamily,fontSize,fontWeight,lineHeight,letterSpacing,color,textAlign}, style.fills controls the background; set Text color with style.text.color and omit fills for transparent text, borderRadius, opacity, zIndex (int), corners{tl,tr,br,bl}: 四角独立圆角 (px), borderSides{top,right,bottom,left}: 四边独立颜色, borderWidths{tl,tr,br,bl}: 四边独立宽度, shadows: [{offsetX,offsetY,blur,spread,color,inset}], 支持多重阴影+内阴影, blendMode: normal|multiply|screen|overlay, layerBlur (float px), backdropBlur (float px), textShadow{offsetX,offsetY,blur,color}, clipPath: \"circle(50%)\" | \"polygon(0 0,100% 0,50% 100%)\", transform3D{rotateX,rotateY,rotateZ,perspective,translateZ}, overflow: visible|hidden|scroll}, content(str, Text 节点正文), Shape 可设置 shape=rectangle|ellipse|triangle|line; Link 仅为兼容别名，优先在 Frame/Text/ComponentInstance 上设置 href/target; Video 可设置 src/poster/controls/autoplay/loop/muted/playsInline; Embed 使用 src 作为 iframe URL, Form* 可设置 formInputName/formTextInputType/formInputRequired/formInputPlaceholder/formInputOptions; form 容器用 formSubmitButtonId 指向 ComponentInstance。FixedOverlay 使用 backdrop{fill,dismissible,blockScroll}; RelativeOverlay 使用 floatingPlacement/floatingAlignment/floatingOffsetY; 触发节点用 onTap:[{action:'SHOW_OVERLAY',controls:{overlay:'id'}}]，关闭节点用 DISMISS_OVERLAY。constraints{grow: bool}, animation{type fade|slide|scale|rotate, duration, delay, easing}, interaction{type: shift|scale|opacity|glow, value, duration, delay, easing}, children: nested node objects with id/type and node fields directly inlined. Every nested node must set intentional frame width/height and/or frame.widthUnit/frame.heightUnit; never leave a child at the 1440x900 artboard default. Prefer one nested subtree per section so a complete section is created in one call."
           }
         },
         "required": [

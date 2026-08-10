@@ -23,7 +23,7 @@ export interface ClientPlugin {
   renderDetailPanel?: (props: { onClose: () => void }) => React.ReactNode;
   /** Called on every agent event (agent.text, agent.tool, agent.done, etc.) */
   onAgentEvent?: (event: AgentEvent) => void;
-  /** Called on every canvas event (tree.snapshot, etc.) */
+  /** Called on every canvas event (tree.snapshot, tree.delta, etc.) */
   onCanvasEvent?: (event: CanvasEvent) => void;
 }
 

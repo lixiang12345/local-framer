@@ -1,7 +1,9 @@
 // 与 src/local_framer/models.py 一一对应的类型契约。
 // schema/protocol.json 与 schema/nodes.json 是权威,本文件是其 TS 镜像。
 
-export type NodeType = "Frame" | "Stack" | "Text" | "Image" | "Vector" | "Component" | "Icon";
+export type NodeType = "Frame" | "Stack" | "Text" | "Image" | "Vector" | "Component" | "ComponentInstance" | "Icon" | "Shape" | "Video" | "Embed" | "Link" | "RichText" | "FormPlainTextInput" | "FormTextArea" | "FormCheckbox" | "FormRadio" | "FormSelect" | "FixedOverlay" | "RelativeOverlay";
+export type ShapeKind = "rectangle" | "ellipse" | "triangle" | "line";
+export type SemanticTag = "div" | "section" | "header" | "footer" | "main" | "nav" | "article" | "aside" | "form" | "button" | "label" | "figure" | "figcaption" | "span" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "a";
 export type Direction = "horizontal" | "vertical" | "grid" | "none";
 export type Align = "start" | "center" | "end" | "stretch";
 export type Justify = "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly";
@@ -191,6 +193,7 @@ export interface Breakpoint {
   name: string;
   width: number;
   unit: string;
+  overrides?: Record<string, Record<string, unknown>>;
 }
 
 export interface TriggerCondition {
@@ -209,17 +212,88 @@ export interface CodeOverride {
   triggers: TriggerCondition[];
 }
 
+export interface OverlayBackdrop {
+  fill: string;
+  dismissible: boolean;
+  blockScroll: boolean;
+  enter: string;
+  exit: string;
+}
+
+export interface TapAction {
+  action: "SHOW_OVERLAY" | "DISMISS_OVERLAY";
+  controls: { overlay?: string | null };
+}
+
+export interface CollectionVariable {
+  id: string;
+  name: string;
+  type: "string" | "number" | "boolean" | "image" | "richtext" | "link";
+}
+
+export interface CollectionItem {
+  id: string;
+  slug: string;
+  values: Record<string, unknown>;
+}
+
+export interface CMSCollection {
+  id: string;
+  name: string;
+  variables: CollectionVariable[];
+  items: CollectionItem[];
+}
+
 export interface LFNode {
   id: string;
   type: NodeType;
   name: string;
+  htmlTag?: SemanticTag | null;
+  semanticRole?: string | null;
+  ariaLabel?: string | null;
   frame: Rect;
   layout: Layout;
   style: Style;
   constraints: Constraints;
   content: string;
+  visible: boolean;
   fontVariationSettings: Record<string, number>;
   src: string | null;
+  altText?: string | null;
+  objectFit: "cover" | "contain" | "fill" | "none" | "scale-down";
+  objectPosition: string;
+  fillImagePositionX?: string | null;
+  fillImagePositionY?: string | null;
+  shape?: ShapeKind;
+  href?: string | null;
+  target?: "_self" | "_blank" | "_parent" | "_top";
+  poster?: string | null;
+  controls?: boolean;
+  autoplay?: boolean;
+  loop?: boolean;
+  muted?: boolean;
+  playsInline?: boolean;
+  formInputName?: string | null;
+  formTextInputType?: "text" | "email" | "password" | "tel" | "url" | "number" | "search";
+  formInputRequired?: boolean;
+  formInputPlaceholder?: string | null;
+  formInputValue?: string | null;
+  formInputOptions?: string[];
+  formSubmitButtonId?: string | null;
+  backdrop?: OverlayBackdrop | null;
+  floatingPlacement?: "top" | "right" | "bottom" | "left";
+  floatingAlignment?: "start" | "center" | "end";
+  floatingOffsetX?: number;
+  floatingOffsetY?: number;
+  floatingCollisionDetection?: boolean;
+  floatingCollisionPadding?: number;
+  onTap?: TapAction[];
+  collectionList?: Record<string, unknown> | null;
+  dataBinding?: Record<string, unknown> | null;
+  scopeId?: string | null;
+  groundNodeId?: string | null;
+  originalId?: string | null;
+  isReplica?: boolean;
   componentId: string | null;
   componentOverrides: Record<string, Record<string, unknown>>;
   variant: string;
@@ -235,6 +309,25 @@ export interface TreeSnapshot {
   version: number;
   breakpoints: Breakpoint[];
   activeBreakpoint: string;
+  designBrief?: Record<string, unknown>;
+  collections?: CMSCollection[];
+}
+
+export interface TreeDeltaUpsert {
+  node: LFNode;
+  parentId: string | null;
+  index: number;
+  preserveChildren?: boolean;
+}
+
+export interface TreeDelta {
+  baseVersion: number;
+  version: number;
+  upserts: TreeDeltaUpsert[];
+  deletedIds: string[];
+  breakpoints?: Breakpoint[] | null;
+  activeBreakpoint?: string | null;
+  designBrief?: Record<string, unknown> | null;
 }
 
 export interface RpcResponse {
@@ -260,18 +353,28 @@ export function resolveVariant(node: LFNode): LFNode {
   return merged;
 }
 
-/** 对组件实例的子节点应用 componentOverrides，返回合并后的子节点列表。 */
+/** 对组件实例的任意后代应用 componentOverrides。 */
 export function applyComponentOverrides(node: LFNode, overrides: Record<string, Record<string, unknown>>): LFNode {
   if (!overrides || !Object.keys(overrides).length) return node;
-  const next = structuredClone(node);
-  next.children = next.children.map((child) => {
-    const childOverrides = overrides[child.id];
-    if (childOverrides && Object.keys(childOverrides).length) {
-      return applyProps(child, childOverrides);
+
+  const applyToSubtree = (current: LFNode): LFNode => {
+    const own = overrides[current.id];
+    const effective = own && Object.keys(own).length ? applyProps(current, own) : current;
+    let children = effective.children;
+    let changed = effective !== current;
+    for (let index = 0; index < effective.children.length; index++) {
+      const child = effective.children[index];
+      const nextChild = applyToSubtree(child);
+      if (nextChild !== child) {
+        if (children === effective.children) children = effective.children.slice();
+        children[index] = nextChild;
+        changed = true;
+      }
     }
-    return child;
-  });
-  return next;
+    return changed ? { ...effective, children } : current;
+  };
+
+  return applyToSubtree(node);
 }
 
 /** 与 App.applyProps 相同的点路径深合并。 */

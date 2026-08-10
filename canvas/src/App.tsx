@@ -1,8 +1,9 @@
 // App 外壳:协议连接、树状态、选择、拖拽提交、撤销重做、布局面板。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ProtocolClient } from "./protocol";
-import type { LFNode, ServerEvent, Breakpoint, AnimType } from "./types";
+import type { CMSCollection, LFNode, ServerEvent, Breakpoint, AnimType, TreeDelta, TreeSnapshot } from "./types";
 import { findNode, countNodes } from "./nodes";
+import { captureNodeToDataUrl } from "./capture";
 import { Viewport } from "./Viewport";
 import { Layers } from "./Layers";
 import { Inspector } from "./Inspector";
@@ -10,6 +11,12 @@ import { AgentPanel } from "./AgentPanel";
 import { ComponentsPanel } from "./ComponentsPanel";
 import { RightPanel } from "./RightPanel";
 import { getPlugins } from "./plugins";
+import {
+  applyBreakpoint,
+  applyVersionedTreeDelta,
+  patchBreakpointOverrides,
+  patchTree,
+} from "./tree-state";
 
 const WS_URL = (() => {
   const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -30,13 +37,53 @@ export function App() {
 
   // M5: 断点 / 右侧面板 Tab
   const [breakpoints, setBreakpoints] = useState<Breakpoint[]>([]);
+  const [collections, setCollections] = useState<CMSCollection[]>([]);
   const [activeBp, setActiveBp] = useState("desktop");
   const [activeTab, setActiveTab] = useState("chat");
   const [activityNodeIds, setActivityNodeIds] = useState<string[]>([]);
 
   const treeRef = useRef<LFNode | null>(null);
+  const versionRef = useRef(0);
+  const recoveryInFlightRef = useRef(false);
   const viewRef = useRef({ x: 80, y: 60, scale: 0.7 });
+  const screenshotHostRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => { treeRef.current = tree; }, [tree]);
+
+  const applySnapshot = useCallback((snapshot: TreeSnapshot) => {
+    treeRef.current = snapshot.root;
+    versionRef.current = snapshot.version;
+    setTree(snapshot.root);
+    setVersion(snapshot.version);
+    setBreakpoints(snapshot.breakpoints || []);
+    setCollections(snapshot.collections || []);
+    setActiveBp(snapshot.activeBreakpoint || "desktop");
+    setError(null);
+    setLoading(false);
+  }, []);
+
+  const trackCommandVersion = useCallback((result: unknown) => {
+    const nextVersion = (result as { version?: unknown } | null)?.version;
+    if (typeof nextVersion === "number") {
+      setVersion((current) => {
+        const resolved = Math.max(current, nextVersion);
+        versionRef.current = resolved;
+        return resolved;
+      });
+    }
+  }, []);
+
+  const refreshTree = useCallback(async () => {
+    const snapshot = await clientRef.current?.getTree();
+    if (snapshot) applySnapshot(snapshot);
+  }, [applySnapshot]);
+
+  const recoverSnapshot = useCallback(() => {
+    if (recoveryInFlightRef.current) return;
+    recoveryInFlightRef.current = true;
+    refreshTree()
+      .catch((error) => console.error("[tree.delta] snapshot recovery failed", error))
+      .finally(() => { recoveryInFlightRef.current = false; });
+  }, [refreshTree]);
 
   // 协议客户端 + 事件订阅
   useEffect(() => {
@@ -45,37 +92,82 @@ export function App() {
     client.onOpen = () => setConnected(true);
     client.onClose = () => setConnected(false);
 
-    const unsub = client.on("tree.snapshot", (ev: ServerEvent) => {
-      setTree(ev.root as LFNode);
-      setVersion(ev.version as number);
-      setBreakpoints((ev.breakpoints as Breakpoint[]) || []);
-      setActiveBp((ev.activeBreakpoint as string) || "desktop");
-      setLoading(false);
-      // Forward to plugins
+    const unsubSnapshot = client.on("tree.snapshot", (ev: ServerEvent) => {
+      applySnapshot({
+        root: ev.root as LFNode,
+        version: ev.version as number,
+        breakpoints: (ev.breakpoints as Breakpoint[]) || [],
+        activeBreakpoint: (ev.activeBreakpoint as string) || "desktop",
+        designBrief: ev.designBrief as Record<string, unknown> | undefined,
+        collections: (ev.collections as CMSCollection[]) || [],
+      });
       for (const plugin of getPlugins()) {
         try { plugin.onCanvasEvent?.({ event: "tree.snapshot", version: ev.version, root: ev.root }); } catch {}
       }
     });
+    const unsubDelta = client.on("tree.delta", (ev: ServerEvent) => {
+      const currentTree = treeRef.current;
+      if (!currentTree) {
+        recoverSnapshot();
+        return;
+      }
+      const delta = ev as unknown as TreeDelta;
+      const result = applyVersionedTreeDelta(currentTree, versionRef.current, delta);
+      if (result.requiresSnapshot) {
+        recoverSnapshot();
+        return;
+      }
+
+      treeRef.current = result.root;
+      versionRef.current = result.version;
+      setTree(result.root);
+      setVersion(result.version);
+      if (Array.isArray(delta.breakpoints)) setBreakpoints(delta.breakpoints);
+      if (typeof delta.activeBreakpoint === "string") setActiveBp(delta.activeBreakpoint);
+      if (delta.deletedIds.length) {
+        setSelectedId((current) => current && delta.deletedIds.includes(current) ? null : current);
+      }
+      setLoading(false);
+      for (const plugin of getPlugins()) {
+        try { plugin.onCanvasEvent?.({ event: "tree.delta", ...delta }); } catch {}
+      }
+    });
+
+    const unsubShot = client.on("canvas.screenshot_request", (ev: ServerEvent) => {
+      void handleScreenshotRequest(ev);
+    });
 
     client.connect(WS_URL);
-    return () => { unsub(); client.close?.(); };
-  }, []);
+    return () => { unsubSnapshot(); unsubDelta(); unsubShot(); client.close?.(); };
+  }, [applySnapshot, recoverSnapshot]);
 
   // 兜底:WebSocket 不可用时走 REST
   useEffect(() => {
     if (tree) return;
     let cancelled = false;
-    fetch("/api/state")
-      .then((r) => r.json())
-      .then((d) => { if (!cancelled) { setTree(d.root); setVersion(d.version); setBreakpoints(d.breakpoints || []); setActiveBp(d.activeBreakpoint || "desktop"); setLoading(false); } })
-      .catch(() => { if (!cancelled) setError("后端未连接:请先启动 uvicorn server.main:app --port 8177"); setLoading(false); });
-    return () => { cancelled = true; };
-  }, [tree]);
+    const timer = window.setTimeout(() => {
+      fetch("/api/state")
+        .then((r) => r.json())
+        .then((d: TreeSnapshot) => { if (!cancelled) applySnapshot(d); })
+        .catch(() => {
+          if (!cancelled) {
+            setError("后端未连接:请先启动 uvicorn server.main:app --port 8177");
+            setLoading(false);
+          }
+        });
+    }, 500);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [applySnapshot, tree]);
+
+  const renderedTree = useMemo(
+    () => tree ? applyBreakpoint(tree, breakpoints, activeBp) : null,
+    [tree, breakpoints, activeBp],
+  );
 
   const selectedNode = useMemo(() => {
-    if (!tree || !selectedId) return null;
-    return findNode(tree, selectedId) ?? null;
-  }, [tree, selectedId]);
+    if (!renderedTree || !selectedId) return null;
+    return findNode(renderedTree, selectedId) ?? null;
+  }, [renderedTree, selectedId]);
 
   const selectNode = useCallback((node: LFNode) => {
     setSelectedId(node.id);
@@ -83,11 +175,20 @@ export function App() {
   }, []);
 
   const updateNode = useCallback((nodeId: string, props: Record<string, unknown>) => {
-    setTree((t) => (t ? patchTree(t, nodeId, props) : t));
-    clientRef.current?.command("node.update", { nodeId, props }).catch((e) => {
-      console.error("[update] failed", e);
-    });
-  }, []);
+    if (activeBp === "desktop") {
+      setTree((current) => (current ? patchTree(current, nodeId, props) : current));
+    } else {
+      setBreakpoints((current) => patchBreakpointOverrides(current, activeBp, nodeId, props));
+    }
+    const method = activeBp === "desktop" ? "node.update" : "breakpoint.override.set";
+    const params = activeBp === "desktop" ? { nodeId, props } : { breakpointId: activeBp, nodeId, props };
+    clientRef.current?.command(method, params)
+      .then(trackCommandVersion)
+      .catch((e) => {
+        console.error("[update] failed", e);
+        refreshTree().catch(() => {});
+      });
+  }, [activeBp, refreshTree, trackCommandVersion]);
 
   // ---------- 画布拖拽 / 缩放 ----------
 
@@ -106,12 +207,21 @@ export function App() {
 
   const onNodeDragMove = useCallback((nodeId: string, f: FrameProps) => {
     const props = frameProps(f);
-    setTree((t) => (t ? patchTree(t, nodeId, props) : t));
-  }, []);
+    if (activeBp === "desktop") {
+      setTree((current) => (current ? patchTree(current, nodeId, props) : current));
+    } else {
+      setBreakpoints((current) => patchBreakpointOverrides(current, activeBp, nodeId, props));
+    }
+  }, [activeBp]);
 
   const onNodeDragCommit = useCallback((nodeId: string, f: FrameProps) => {
-    clientRef.current?.command("node.update", { nodeId, props: frameProps(f) }).catch(() => {});
-  }, []);
+    const props = frameProps(f);
+    const method = activeBp === "desktop" ? "node.update" : "breakpoint.override.set";
+    const params = activeBp === "desktop" ? { nodeId, props } : { breakpointId: activeBp, nodeId, props };
+    clientRef.current?.command(method, params)
+      .then(trackCommandVersion)
+      .catch(() => { refreshTree().catch(() => {}); });
+  }, [activeBp, refreshTree, trackCommandVersion]);
 
   const onBackgroundClick = useCallback(() => {
     setSelectedId(null);
@@ -119,14 +229,13 @@ export function App() {
   }, []);
 
   const nudge = useCallback((dx: number, dy: number) => {
-    const t = treeRef.current;
+    const t = renderedTree;
     if (!t || !selectedId) return;
     const n = findNode(t, selectedId);
     if (!n || n.id === t.id) return;
     const props = { "frame.x": n.frame.x + dx, "frame.y": n.frame.y + dy };
-    setTree((tr) => (tr ? patchTree(tr, selectedId, props) : tr));
-    clientRef.current?.command("node.update", { nodeId: selectedId, props }).catch(() => {});
-  }, [selectedId]);
+    updateNode(selectedId, props);
+  }, [renderedTree, selectedId, updateNode]);
 
   // --- runtime font injection from layout.fonts ---
   useEffect(() => {
@@ -146,17 +255,12 @@ export function App() {
     });
   }, [tree]);
 
-  const refreshTree = useCallback(async () => {
-    const d = await clientRef.current?.getTree();
-    if (d) { setTree(d.root); setVersion(d.version); }
-  }, []);
-
   // ---- M5: 变体 ----
   const variantCmd = useCallback(async (method: string, params: Record<string, unknown>) => {
     const r = await clientRef.current?.command(method, params);
-    refreshTree();
+    trackCommandVersion(r);
     return r;
-  }, [refreshTree]);
+  }, [trackCommandVersion]);
 
   const handleVariantSet = useCallback((nodeId: string, variantId: string) => {
     variantCmd("variant.set", { nodeId, variantId });
@@ -168,9 +272,10 @@ export function App() {
 
   // ---- M5: 动画 ----
   const handleAnimate = useCallback((nodeId: string, type: AnimType, duration: number, delay: number, easing: string) => {
-    clientRef.current?.command("design.animate", { nodeId, type, duration, delay, easing }).catch(() => {});
-    refreshTree();
-  }, [refreshTree]);
+    clientRef.current?.command("design.animate", { nodeId, type, duration, delay, easing })
+      .then(trackCommandVersion)
+      .catch(() => {});
+  }, [trackCommandVersion]);
 
   const handleAnimateRemove = useCallback((nodeId: string) => {
     // 移除:把 animation 置为 null (走 node.update 的点路径)
@@ -181,25 +286,56 @@ export function App() {
   const handleActivity = useCallback((nodeIds: string[], active: boolean) => {
     setActivityNodeIds(active ? nodeIds : []);
   }, []);
+  const handleScreenshotRequest = useCallback(async (ev: ServerEvent) => {
+    const requestId = ev.id as string | undefined;
+    const nodeId = (ev.nodeId as string | null) ?? null;
+    const maxWidth = typeof ev.maxWidth === "number" ? ev.maxWidth : 1280;
+    const respond = (data: Record<string, unknown>) => {
+      clientRef.current?.notify("canvas.screenshot_result", { id: requestId, ...data });
+    };
+    const host = screenshotHostRef.current;
+    if (!host) {
+      respond({ error: "no-host", message: "画布尚未挂载。" });
+      return;
+    }
+    try {
+      const shot = await captureNodeToDataUrl(host, nodeId, maxWidth);
+      respond({ imageDataUrl: shot.dataUrl, width: shot.width, height: shot.height });
+    } catch (err) {
+      respond({ error: "capture-failed", message: String(err) });
+    }
+  }, []);
+
+  const handleLayoutReport = useCallback((report: Record<string, unknown>) => {
+    if (!connected) return;
+    clientRef.current?.notify("canvas.layout_report", {
+      version,
+      breakpointId: activeBp,
+      ...report,
+    });
+  }, [activeBp, connected, version]);
   const handleBpSwitch = useCallback((bpId: string) => {
     if (bpId === activeBp) return;
-    clientRef.current?.command("breakpoint.set", { breakpointId: bpId }).catch(() => {});
-    refreshTree();
-  }, [activeBp, refreshTree]);
+    setActiveBp(bpId);
+    clientRef.current?.command("breakpoint.set", { breakpointId: bpId })
+      .then(trackCommandVersion)
+      .catch(() => {});
+  }, [activeBp, trackCommandVersion]);
 
   // ---- M5: 组件列表 ----
   const compCmd = useCallback(async (method: string, params: Record<string, unknown>) => {
-    const r = await clientRef.current?.command(method, params);
-    refreshTree();
-    return r;
-  }, [refreshTree]);
+    return clientRef.current?.command(method, params);
+  }, []);
 
-  const undo = useCallback(() => { clientRef.current?.undo().then(() => refreshTree()).catch(() => {}); }, [refreshTree]);
-  const redo = useCallback(() => { clientRef.current?.redo().then(() => refreshTree()).catch(() => {}); }, [refreshTree]);
+  const undo = useCallback(() => { clientRef.current?.undo().then(trackCommandVersion).catch(() => {}); }, [trackCommandVersion]);
+  const redo = useCallback(() => { clientRef.current?.redo().then(trackCommandVersion).catch(() => {}); }, [trackCommandVersion]);
   const deleteSelected = useCallback(() => {
     if (!selectedId || selectedId === tree?.id) return;
-    clientRef.current?.deleteNode(selectedId).then(() => { setSelectedId(null); refreshTree(); }).catch(() => {});
-  }, [selectedId, tree, refreshTree]);
+    clientRef.current?.deleteNode(selectedId).then((result) => {
+      setSelectedId(null);
+      trackCommandVersion(result);
+    }).catch(() => {});
+  }, [selectedId, tree, trackCommandVersion]);
 
   // 快捷键:撤销/重做/删除/方向键微调
   useEffect(() => {
@@ -255,10 +391,11 @@ export function App() {
         {tree && <Layers root={tree} selectedId={selectedId} onSelect={(id) => setSelectedId(id)} />}
 
         {/* 中央画布 — 占满剩余高度 */}
-        <div style={{ flex: 1, display: "flex", minWidth: 0 }}>
-          {tree && (
+        <div ref={screenshotHostRef} style={{ flex: 1, display: "flex", minWidth: 0 }}>
+          {renderedTree && (
             <Viewport
-              root={tree}
+              root={renderedTree}
+              collections={collections}
               selectedId={selectedId}
               hoveredId={hoveredId}
               activityNodeIds={activityNodeIds}
@@ -269,6 +406,7 @@ export function App() {
               onNodeDragMove={onNodeDragMove}
               onNodeDragCommit={onNodeDragCommit}
               onBackgroundClick={onBackgroundClick}
+              onLayoutReport={handleLayoutReport}
             />
           )}
         </div>
@@ -282,7 +420,6 @@ export function App() {
               id: "chat", label: "对话", icon: "💬",
               panel: (
                 <AgentPanel fill
-                  onRefresh={() => clientRef.current?.getTree().then((d) => { setTree(d.root); setVersion(d.version); })}
                   onActivity={handleActivity}
                 />
               ),
@@ -308,8 +445,7 @@ export function App() {
             {
               id: "components", label: "组件", icon: "◈",
               panel: (
-                <ComponentsPanel fill clientCommand={compCmd} selectedId={selectedId}
-                  onRefresh={() => clientRef.current?.getTree().then((d) => { setTree(d.root); setVersion(d.version); })} />
+                <ComponentsPanel fill clientCommand={compCmd} selectedId={selectedId} />
               ),
             },
           ]}
@@ -327,25 +463,4 @@ export function App() {
       )}
     </div>
   );
-}
-
-function patchTree(node: LFNode, targetId: string, props: Record<string, unknown>): LFNode {
-  if (node.id === targetId) return applyProps(node, props);
-  return { ...node, children: node.children.map((c) => patchTree(c, targetId, props)) };
-}
-
-function applyProps(node: LFNode, props: Record<string, unknown>): LFNode {
-  // 点路径 {frame.x, layout.gap, style.fill, ...} → 深合并
-  const next: Record<string, unknown> = { ...node } as unknown as Record<string, unknown>;
-  for (const [key, value] of Object.entries(props)) {
-    const parts = key.split(".");
-    let obj = next;
-    for (let i = 0; i < parts.length - 1; i++) {
-      const cur = obj[parts[i]] as Record<string, unknown>;
-      obj[parts[i]] = Array.isArray(cur) ? cur : { ...cur };
-      obj = obj[parts[i]] as Record<string, unknown>;
-    }
-    obj[parts[parts.length - 1]] = value;
-  }
-  return next as unknown as LFNode;
 }

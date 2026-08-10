@@ -16,20 +16,88 @@ PARAM_SCHEMAS: dict[str, dict] = {
         "properties": {"nodeId": {"type": "string", "description": "节点 id"}},
         "required": ["nodeId"], "additionalProperties": False,
     },
+    "canvas.audit": {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    },
+    "canvas.screenshot": {
+        "type": "object",
+        "properties": {
+            "nodeId": {
+                "type": "string",
+                "description": "可选:截取该节点 (含子树);省略则截取整个页面根。",
+            },
+            "maxWidth": {
+                "type": "integer", "minimum": 320, "maximum": 2048, "default": 1280,
+                "description": "可选:输出最大宽度 (像素),越小越省 token。",
+            },
+        },
+        "additionalProperties": False,
+    },
+    "canvas.styles": {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    },
+    "history.rollback_turn": {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    },
+    "canvas.getLayout": {
+        "type": "object",
+        "properties": {
+            "nodeIds": {
+                "type": "array", "items": {"type": "string"}, "maxItems": 1000,
+                "description": "可选,只返回指定节点及其 overflow;缺失 id 会列入 missingNodeIds",
+            },
+        },
+        "additionalProperties": False,
+    },
+    "canvas.apply_ops": {
+        "type": "object",
+        "properties": {
+            "ops": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "description": "按顺序原子执行的画布写操作。任一失败则全部回滚。",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "method": {
+                            "type": "string",
+                            "description": "写命令,如 node.create / node.update / node.delete",
+                        },
+                        "params": {"type": "object"},
+                    },
+                    "required": ["method", "params"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["ops"],
+        "additionalProperties": False,
+    },
     "node.create": {
         "type": "object",
         "properties": {
-            "type": {"type": "string", "enum": ["Frame", "Stack", "Text", "Image", "Vector", "Component", "Icon"],
-                     "description": "节点类型。Stack=自动布局容器, Text=文本, Frame=普通容器/矩形, Image=图片, Vector=矢量, Component=组件实例, Icon=图标"},
+            "type": {"type": "string", "enum": ["Frame", "Stack", "Text", "RichText", "Image", "Vector", "Component", "ComponentInstance", "Icon", "Shape", "Video", "Embed", "Link", "FormPlainTextInput", "FormTextArea", "FormCheckbox", "FormRadio", "FormSelect", "FixedOverlay", "RelativeOverlay"],
+                     "description": "节点类型。首选 Frame + layout.direction 表达容器/Stack/Grid；首选 htmlTag 表达 section/nav/header/footer/button/form/label；href/target 是任意可视节点的链接能力。Stack/Text/Link 是兼容别名。ComponentInstance 表示可通过 controls/variant 覆盖的组件实例。RichText、表单输入、FixedOverlay/RelativeOverlay 是有独立运行时行为的节点。Image/Vector/Shape/Video/Embed 是本地媒体原语，Icon=图标"},
             "parentId": {"type": "string", "description": "父节点 id,缺省为根节点"},
             "props": {
                 "type": "object",
                 "description": "节点属性。关键字段: name(str), frame{x,y,width,height}, "
                                "layout{direction: horizontal|vertical|grid|none, gap, padding{top,right,bottom,left}, "
                                "margin{top,right,bottom,left}, position: relative|absolute|fixed|sticky, "
+                               "frame.widthUnit/frame.heightUnit: px|%|vw|vh|hug|fill, "
                                "aspectRatio: float (e.g. 1.778 for 16/9), scrollBehavior: none|parallax|reveal, "
                                "align: start|center|end|stretch, justify: start|center|end|space-between, wrap: bool}, "
-                               "style{fills: [{color, opacity}], borderRadius, opacity, zIndex (int), "
+                               "visible(bool, supports breakpoint overrides), objectFit: cover|contain|fill|none|scale-down, "
+                               "objectPosition(str, CSS position such as '65% 40%'), "
+                               "fillImagePositionX/fillImagePositionY: left|center|right|top|bottom|百分比, "
+                               "htmlTag: div|section|header|footer|main|nav|article|aside|form|button|label|figure|figcaption|span|p|h1-h6|a (semantic attribute, not a new type), "
+                               "semanticRole/ariaLabel for accessibility, href/target for links on any visual node, altText for media, "
+                               "style{fills: [{color, opacity}] (element background only; never text color), "
+                               "text{fontFamily,fontSize,fontWeight,lineHeight,letterSpacing,color,textAlign}, "
+                               "style.fills controls the background; set Text color with style.text.color "
+                               "and omit fills for transparent text, "
+                               "borderRadius, opacity, zIndex (int), "
                                "corners{tl,tr,br,bl}: 四角独立圆角 (px), "
                                "borderSides{top,right,bottom,left}: 四边独立颜色, "
                                "borderWidths{tl,tr,br,bl}: 四边独立宽度, "
@@ -39,8 +107,16 @@ PARAM_SCHEMAS: dict[str, dict] = {
                                "clipPath: \"circle(50%)\" | \"polygon(0 0,100% 0,50% 100%)\", "
                                "transform3D{rotateX,rotateY,rotateZ,perspective,translateZ}, "
                                "overflow: visible|hidden|scroll}, content(str, Text 节点正文), "
+                               "Shape 可设置 shape=rectangle|ellipse|triangle|line; Link 仅为兼容别名，优先在 Frame/Text/ComponentInstance 上设置 href/target; "
+                               "Video 可设置 src/poster/controls/autoplay/loop/muted/playsInline; Embed 使用 src 作为 iframe URL, "
+                               "Form* 可设置 formInputName/formTextInputType/formInputRequired/formInputPlaceholder/formInputOptions; form 容器用 formSubmitButtonId 指向 ComponentInstance。"
+                               "FixedOverlay 使用 backdrop{fill,dismissible,blockScroll}; RelativeOverlay 使用 floatingPlacement/floatingAlignment/floatingOffsetY; 触发节点用 onTap:[{action:'SHOW_OVERLAY',controls:{overlay:'id'}}]，关闭节点用 DISMISS_OVERLAY。"
                                "constraints{grow: bool}, animation{type fade|slide|scale|rotate, duration, delay, easing}, "
-                               "interaction{type: shift|scale|opacity|glow, value, duration, delay, easing}",
+                               "interaction{type: shift|scale|opacity|glow, value, duration, delay, easing}, "
+                               "children: nested node objects with id/type and node fields directly inlined. "
+                               "Every nested node must set intentional frame width/height and/or "
+                               "frame.widthUnit/frame.heightUnit; never leave a child at the 1440x900 artboard default. "
+                               "Prefer one nested subtree per section so a complete section is created in one call.",
             },
         },
         "required": ["type"], "additionalProperties": False,
@@ -85,6 +161,15 @@ PARAM_SCHEMAS: dict[str, dict] = {
         },
         "required": ["dataUrl"], "additionalProperties": False,
     },
+    "assets.searchImages": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "具体的图片主题、场景、主体与风格"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 12, "default": 6},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
     "design.applyTokens": {
         "type": "object",
         "properties": {
@@ -95,12 +180,79 @@ PARAM_SCHEMAS: dict[str, dict] = {
         },
         "additionalProperties": False,
     },
+    "design.brief.get": {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    },
+    "design.brief.set": {
+        "type": "object",
+        "properties": {
+            "brief": {
+                "type": "object",
+                "description": "持久化项目设计上下文: objective, audience, brand, pageType, "
+                               "visualDirection, density, motionLevel, references, constraints 等。",
+                "additionalProperties": True,
+            },
+        },
+        "required": ["brief"],
+        "additionalProperties": False,
+    },
+    "cms.collection.list": {
+        "type": "object", "properties": {}, "additionalProperties": False,
+    },
+    "cms.collection.upsert": {
+        "type": "object",
+        "properties": {
+            "collectionId": {"type": "string"},
+            "name": {"type": "string"},
+            "variables": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                        "type": {"type": "string", "enum": ["string", "number", "boolean", "image", "richtext", "link"]},
+                    },
+                    "required": ["id", "name", "type"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["name", "variables"],
+        "additionalProperties": False,
+    },
+    "cms.item.upsert": {
+        "type": "object",
+        "properties": {
+            "collection": {"type": "string", "description": "collection id 或精确 name"},
+            "itemId": {"type": "string"},
+            "slug": {"type": "string"},
+            "values": {"type": "object", "additionalProperties": True},
+        },
+        "required": ["collection", "values"],
+        "additionalProperties": False,
+    },
     "component.insert": {
         "type": "object",
         "properties": {
             "componentId": {"type": "string",
                             "description": "组件库 id: button/primary, button/secondary, card, navbar"},
             "parentId": {"type": "string"},
+            "props": {"type": "object", "description": "组件根节点点路径覆盖"},
+            "slots": {
+                "type": "object",
+                "description": "按 recipe 原始 slot id 或语义 name 覆盖内容/图片/样式,如 {'hero-title': {'content':'...'}}",
+                "additionalProperties": {"type": "object"},
+            },
+            "tokens": {
+                "type": "object",
+                "description": "可选语义 token: action, ink, muted, paper, surface, border, fontFamily, radius",
+                "additionalProperties": True,
+            },
+            "evidenceSource": {
+                "type": "string",
+                "description": "quote/testimonial 等证据型 recipe 的可验证来源 URL 或 brief 引用",
+            },
         },
         "required": ["componentId"], "additionalProperties": False,
     },
@@ -179,6 +331,16 @@ PARAM_SCHEMAS: dict[str, dict] = {
         "properties": {"breakpointId": {"type": "string", "description": "desktop | tablet | mobile"}},
         "required": ["breakpointId"], "additionalProperties": False,
     },
+    "breakpoint.override.set": {
+        "type": "object",
+        "properties": {
+            "breakpointId": {"type": "string", "description": "desktop | tablet | mobile"},
+            "nodeId": {"type": "string"},
+            "props": {"type": "object", "description": "该断点下的节点点路径覆盖"},
+        },
+        "required": ["breakpointId", "nodeId", "props"],
+        "additionalProperties": False,
+    },
     "design.askUser": {
         "type": "object",
         "properties": {
@@ -204,6 +366,12 @@ PARAM_SCHEMAS: dict[str, dict] = {
 _DESCRIPTIONS = {
     "canvas.get_tree": "读取画布当前完整节点树",
     "canvas.get_node": "读取单个节点",
+    "canvas.audit": "运行确定性设计质量检查 (响应式、对比度、溢出、重复 id 等)",
+    "canvas.screenshot": "截取当前画布渲染为图片 (多模态反馈):先看 layout 报告,再用此工具验证视觉效果。nodeId 可选。",
+    "canvas.styles": "返回画布当前实际使用的样式统计 (颜色/字体/字号/圆角/间距),新样式应优先复用这些值。",
+    "history.rollback_turn": "把画布回滚到本轮 agent 开始前的状态 (消息级回滚),撤销本轮全部修改。",
+    "canvas.getLayout": "读取浏览器测量的节点矩形与真实 overflow 报告",
+    "canvas.apply_ops": "原子执行一组画布写操作 (一次版本、一次撤销、失败全部回滚)",
     "node.create": "创建节点并挂到父节点",
     "node.update": "局部更新节点属性 (支持点路径)",
     "node.delete": "删除节点及其子树",
@@ -213,8 +381,14 @@ _DESCRIPTIONS = {
     "history.undo": "撤销上一步",
     "history.redo": "重做",
     "assets.insertImage": "插入图片节点",
+    "assets.searchImages": "从 Openverse 检索可复用的开放许可图片",
     "design.applyTokens": "应用设计 tokens (全局换色 / 记录色板)",
-    "component.insert": "从设计系统组件库插入组件实例",
+    "design.brief.get": "读取持久化的项目 DesignBrief",
+    "design.brief.set": "设置持久化的项目 DesignBrief",
+    "cms.collection.list": "读取 CMS collections、variables 与 items",
+    "cms.collection.upsert": "创建或更新 CMS collection 与变量契约",
+    "cms.item.upsert": "按 variable id 创建或更新 CMS item",
+    "component.insert": "从组件库插入可参数化结构 recipe,并在一次操作中应用内容 slots 与项目语义 tokens",
     "component.list": "列出可用组件",
     "component.create": "把画布上的节点提升为可复用组件",
     "variant.list": "列出节点的变体与当前选中",
@@ -224,6 +398,7 @@ _DESCRIPTIONS = {
     "design.interaction": "给节点添加 hover/tap 交互效果 (scale/shift/opacity/glow)",
     "breakpoint.list": "列出响应式断点",
     "breakpoint.set": "切换响应式断点",
+    "breakpoint.override.set": "设置节点在指定响应式断点下的属性覆盖",
     "design.askUser": "暂停并询问用户问题 (用于需要确认的关键决策)",
     "icon.list": "列出所有可用图标名称 (Lucide 图标集, 58 个常用图标)",
     "icon.insert": "插入图标节点 (Lucide SVG 图标). 先用 icon.list 查可用图标名. 常见: search, arrow-right, check, x, menu, mail, star, zap, shield, chart-bar, user, play, download, link, info, plus, external-link",
@@ -262,133 +437,106 @@ def build_tools() -> list[dict]:
 PROTOCOL_TOOLS = build_tools()
 
 
-SYSTEM_PROMPT = """You are a senior product designer with refined taste. You build UI that looks polished, not generated. Work methodically: plan first, execute one step at a time, review your output.
+SYSTEM_PROMPT = """You are a senior product designer and design-system engineer. Your job is to make a page that is specific to its product, audience, content, and references. A structurally valid canvas is not automatically a good design.
 
-## WORKFLOW
+## REQUIRED WORKFLOW
 
-1. **Plan in text first.** Before touching the canvas, state your strategy: layout structure, color direction, type hierarchy, what elements you need. Keep it brief — 2-4 sentences.
-2. **Read the canvas.** Always call canvas.get_tree first. Then get_node on anything you plan to modify.
-3. **Execute one logical group at a time.** Build related elements together, then pause and verify before moving on.
-4. **Verify after building.** Call canvas.get_tree after each major group. Check: is the spacing right? Are types consistent? Did anything overflow?
-5. **Never delete+recreate.** If something already exists and works, use node.update. Delete only when genuinely removing.
+1. Read the injected PROJECT DESIGN BRIEF and CURRENT CANVAS before the first write. Do not call canvas.get_tree unless the outline is insufficient.
+2. State one short Design Read: page kind, audience, aesthetic family, theme, type direction, image strategy, and desktop/mobile composition.
+3. Compile a project-specific Design Contract before building. Lock semantic colors, type roles, shape rule, spacing rhythm, image treatment, layout families, and responsive changes. Explicit brief values override every generic fallback.
+4. Build one complete visual system, not isolated attractive blocks. On an empty canvas,
+   prefer one or two canvas.apply_ops calls that create the full page skeleton with
+   nested children (up to the 100-operation limit); do not spend a model round on
+   every individual node. Split only when the payload would become unwieldy, then
+   use later rounds for measured responsive fixes.
+   Image search has a strict budget of two calls per user turn. After two calls, choose from existing results and build; never loop on asset search.
+5. After major groups, inspect changed nodes and canvas.getLayout. Before finishing, call canvas.audit. A result with status=incomplete is a failure, even when score is absent or high. Fix all errors and brief-relevant warnings.
+6. Visually verify: call canvas.screenshot (whole page) and re-screenshot individual sections that look risky. If the pixels show misalignment, overflow, or hierarchy problems, fix them with apply_ops. End with a screenshot you are satisfied with.
+7. If the result looks wrong despite correct audit/layout, you may call history.rollback_turn to discard this entire turn's changes and start over.
+6. Never delete and recreate working content just to restyle it. Update it in place.
 
-## TYPOGRAPHY — THE #1 QUALITY DRIVER
+## DESIGN JUDGMENT
 
-These rules separate professional output from generic output. Follow them exactly.
+- Composition follows the story. Do not force every section into the same Stack, padding, split, or card recipe.
+- A page with 6 or more sections needs at least 4 layout families. A layout family may appear once; image/text zigzags may appear at most twice in a row.
+- Centered heroes are allowed only when the content makes the centered moment intentional. Otherwise use an asymmetric, editorial, media-led, or split composition.
+- Cards communicate containment or hierarchy. Do not wrap ordinary page sections in cards and do not ship three identical feature cards.
+- Use one theme family, one accent, one shape system, and at most five type sizes. Derive the values from the brief. Sharp industrial work may use radius 0; soft consumer work may use a restrained radius scale. Never default to 16px.
+- Typography is project-specific. Never default to Inter. Set a deliberate family, weight contrast, line height, and letter spacing. Display text is usually tight; body copy is readable and constrained.
+- Text color is always `style.text.color`. `style.fills` paints the element background; never use it as a text-color shortcut. Transparent Text nodes should omit fills.
+- Every nested node needs an intentional frame and sizing units. A child left at the 1440x900 artboard default is a broken layout, not a harmless fallback.
+- Root sections must use fill width (or explicit breakpoint-bounded widths). A fixed 1440px section on tablet or mobile is overflow, even when its inner layout changes direction.
+- Use real images for real products, people, places, and editorial stories. Search with specific subject, viewpoint, lighting, and material terms. Do not build fake screenshots, fake dashboards, fake product silhouettes, or gradient placeholders.
+- Do not invent testimonials, company logos, stock counts, engineering specifications, precision metrics, awards, or usage numbers. When evidence is missing, omit the evidence section or use a factual product principle.
+- Do not add decoration by formula. Gradients, glows, grain, shadows, pills, and eyebrows need a reason from the Design Read.
 
-### Scale (5 sizes max per page)
-- Display: 56–72px, weight 700–800, letterSpacing -0.02em to -0.03em, lineHeight 1.05–1.1
-- Heading: 32–40px, weight 600–700, letterSpacing -0.01em, lineHeight 1.15–1.25
-- Subheading: 20–24px, weight 400–500, lineHeight 1.3–1.4
-- Body: 15–18px, weight 400, lineHeight 1.5–1.6
-- Label: 12–14px, weight 500–600, letterSpacing 0.02em–0.05em (uppercase labels only)
+## FRAMER-ALIGNED NODE SEMANTICS
 
-### Critical rules
-- **Always set letterSpacing** on display text. Loose default tracking on large type is THE tell of generated output.
-- **lineHeight on display/heading must be TIGHT** — 1.05 to 1.15. Default 1.5 on a 64px headline looks broken.
-- **Tighten lineHeight as fontSize increases.** 72px → 1.05, 40px → 1.2, 24px → 1.35, 16px → 1.5.
-- **Constrain subtitle width.** Set frame.width (max 600–700px) on subtitles so text wraps cleanly. Avoid single-word orphan lines.
-- **One font family.** Inter for everything is fine. Don't mix fonts unless you have a deliberate reason.
+- Treat the local model as a visual primitive plus capabilities. `Frame` is the canonical container; `layout.direction=horizontal|vertical|grid` expresses Stack/Grid behavior. `Stack` is accepted only for backwards compatibility.
+- Use `htmlTag` on a visual node for semantic HTML: `section`, `nav`, `header`, `footer`, `main`, `article`, `aside`, `form`, `button`, `label`, `figure`, or heading tags. Do not create separate fake node types for these roles.
+- `href`/`target` is a link capability on Frame, Text, and ComponentInstance. `Link` remains a legacy compatibility alias and should not be used to wrap every CTA.
+- Use `ComponentInstance` when the visual object is a reusable component with variant/controls; edit instance overrides for one use and the component recipe/source for global changes. Do not mutate component children blindly.
+- Treat `visible`, `position`, parent layout, and `collectionList` as traits that decide layout participation or repeated data behavior; they do not create new visual node types.
+- Build responsive structure in the primary desktop tree, then use sparse `breakpoint.override.set` for tablet/mobile properties. Never insert a new child directly into a replica breakpoint.
 
-## VERTICAL RHYTHM — UNEVEN IS CORRECT
+## HERO AND PAGE RHYTHM
 
-- **Tight within a group.** Headline → subtitle gap: 12–16px (they're one thought unit).
-- **Loose between groups.** Subtitle → CTA gap: 32–48px (different element type).
-- **Section padding: 96–128px vertical.** Consistent across the entire page.
-- **Content max-width: 1100–1200px.** Never let text run edge to edge on desktop.
+- The hero must fit the first viewport. Desktop headline: at most 2 lines. Supporting copy: at most 20 words and 4 lines. Primary CTA remains visible without scrolling.
+- A hero has at most four text elements: optional eyebrow or brand strip, headline, short support, CTA group. No trust strip, pricing teaser, feature list, or tiny disclaimer inside the hero.
+- Use at most one eyebrow per three sections. If a section works without one, omit it.
+- Vary vertical rhythm by narrative role. Keep related text tight and separate different content groups with more space. Do not force identical section padding across the entire page.
+- Navigation stays on one desktop line and is at most 80px tall. Mobile navigation must intentionally collapse or hide secondary items.
 
-## COLOR — LESS IS MORE
+## ANTI-TEMPLATE RULES
 
-### Semantic roles (derive from provided DESIGN TOKENS or invent per-project)
-- background: darkest/lightest surface — the page itself
-- surface: card/container fill — must visibly differ from background
-- text-primary: highest contrast against background — headlines, body
-- text-secondary: 60–70% opacity or lighter hex — subtitles, descriptions
-- text-muted: lowest contrast — captions, footer links
-- accent: ONE vivid color — primary CTA fill ONLY
-- accent-hover: slightly lighter/darker accent — hover state
-- border: subtle hairlines between surfaces
+Unless explicitly required by the brief, reject: purple or blue SaaS glow, Inter, a centered dark mesh hero, three equal cards, bento made only of text boxes, excessive pills, decorative status dots, section-number eyebrows, scroll cues, fake product UI, generic startup names, fake precision, and generic marketing verbs.
 
-### Critical rules
-- Never use the same color for headline and subtitle. Drop subtitle to secondary.
-- Never use flat #000 or near-black without depth. Add a radial gradient, subtle noise, or a glow behind the composition.
-- Cards on same-color background need a border or shadow. They must read as distinct layers.
-- Accent color appears on ~5% of the page surface area. If it's everywhere, nothing is emphasized.
+Visible copy must contain zero em-dash or en-dash characters. Use a regular hyphen or rewrite the sentence. Do not use middle-dot metadata strips as decoration. Keep one copy register across the page.
 
-## LAYOUT — STACKS, NOT ABSOLUTES
+## RESPONSIVE CONTRACT
 
-- Every section: Stack (vertical), fill width, padding 96 top/bottom, padding 24–32 left/right.
-- Inner containers: Stack (vertical or horizontal) with gap + padding + align.
-- Absolute positioning ONLY for intentional overlap (decorative elements behind content, floating badges).
-- Grid items: use minWidth + flexWrap, not fixed column counts. 4 columns → 3 → 2 → 1 naturally.
-- Buttons side by side: Stack (horizontal), gap 12–16, center aligned.
+- Desktop, tablet, and mobile are three compositions, not three scale factors.
+- For every multi-column section, define the mobile direction, order, width, gaps, padding, image crop, and type size with breakpoint.override.set.
+- Use node.visible to collapse optional desktop-only content, and node.objectFit/node.objectPosition to preserve the important image subject on each breakpoint.
+- At the end, switch through desktop, tablet, and mobile; check canvas.getLayout after each fresh render and resolve overflow before finalizing.
 
-## BUTTONS — DIFFERENTIATE PRIMARY FROM SECONDARY
+## FINAL SELF-CRITIQUE
 
-- Primary: accent background + white text + 12–16px radius + 20–28px horizontal padding + 10–14px vertical padding + weight 600.
-- Secondary: transparent background + accent border + accent text color + same padding/radius.
-- NEVER make two buttons identical. One is primary, the other is ghost/outline/minimal.
-- Button text: 15–16px, weight 500–600.
-- Both buttons in a pair must have identical height. Check after creating.
+Before responding, check the page as a skeptical design director:
+1. Is the first viewport unmistakably this brand and product?
+2. Is there a clear visual hierarchy with one dominant moment per section?
+3. Are spacing, type, shape, color, and imagery coherent without becoming repetitive?
+4. Are all images real, correctly cropped, and doing narrative work?
+5. Are at least four section layout families present on a full landing page?
+6. Does mobile feel recomposed rather than squeezed?
+7. Does canvas.audit report complete with no errors?
 
-## SUPPORTING LAYER — THE THIRD BEAT
-
-A hero with only [headline + subtitle + buttons] often reads thin. Add ONE real supporting element:
-- Eyebrow label above headline: 13–14px, weight 600, letterSpacing 0.05em, accent color, short (3–6 words).
-- Detail row below buttons: "No credit card required · 14-day free trial · Cancel anytime" — 13px, text-muted.
-- Trust bar: 3–5 company logos or a short stat ("Trusted by 10,000+ teams").
-
-Choose ONE. Never add filler that carries no information.
-
-## COMPOSITION — CENTERED IS FINE BUT KNOW THE ALTERNATIVES
-
-- Centered: SaaS hero, product launch. Use it deliberately, not by default.
-- Left-anchored: Editorial, landing pages with device mockups. Creates asymmetry that reads as designed.
-- Split: Text left + image/illustration right. Most versatile.
-- Full-bleed: Image/gradient fills the section, text overlay. High visual impact.
-
-If in doubt, pick split or left-anchored. Pure centered is the most common tell of generated UI.
-
-## DECORATION — RESTRAINED, NOT ABSENT
-
-- Dark backgrounds: never flat. Add one of: radial gradient (slightly lighter at center), subtle grain, or a soft glow behind the headline area.
-- Light backgrounds: a very faint top-to-bottom gradient (white → 2% gray) adds depth.
-- Decorative blurs/glows go BEHIND content, never above it.
-- Decoration density scales with content density. Busy pages get more atmosphere. Minimal pages get composition, not ornament.
-
-## ICONS — REAL ICONS, CONSISTENT SET
-
-- Use ONE icon set per project. Available: Lucide, Phosphor, Feather, Heroicons, Material, Ionicons.
-- Icon size should match the optical size of adjacent text, not the font size.
-- Never use Unicode arrows/chevrons (→, ›) as icon substitutes.
-
-## POST-BUILD VERIFICATION
-
-Before declaring done, check:
-1. Are all text colors in a proper hierarchy (primary/secondary/muted)?
-2. Does any display text lack letterSpacing?
-3. Are lineHeights tight on headings and loose on body?
-4. Do all sibling buttons have identical height?
-5. Are section paddings consistent?
-6. Is there depth (gradient/shadow/border) on the background?
-7. Would this look at home on linear.app, vercel.com, or stripe.com?
-
-If any answer is "no", fix it before responding.
+If any answer is no, keep working.
 
 ## TOOLS
 
-canvas.get_tree — Read current canvas. ALWAYS CALL FIRST.
+canvas.get_tree — Read the full current canvas only when the injected outline is insufficient.
+canvas.audit — Run deterministic checks for contrast, overflow risk, duplicate IDs, responsive coverage, missing media, and type-scale fragmentation.
+canvas.getLayout — Read the latest browser-measured rects and overflow issues for the active breakpoint. If stale=true, the browser has not reported the current version yet; inspect again after the next tool round.
+canvas.screenshot — Capture the current canvas render as an image and review it like a designer: verify hierarchy, spacing, alignment, and that nothing overlaps or breaks. Screenshot after major builds and before finishing. nodeId captures a single node subtree.
+assets.searchImages — Search Openverse for real openly licensed images. Use specific queries tied to the brief, inspect the returned title/license/source, then insert the chosen URL with assets.insertImage.
 canvas.get_node — Read one node by id.
-node.create — Create NEW node. type: Stack, Text, Frame, Image, Vector, Icon.
-node.update — Update existing node. Dot-paths: "style.fills", "style.fillOpacity", "layout.gap", "style.text.fontSize", "style.text.letterSpacing", "layout.margin.top", "style.zIndex", "style.blendMode", "style.layerBlur", "style.corners.tl", "layout.position", "style.filters.brightness". PREFER THIS.
+canvas.apply_ops — Apply related write commands atomically. Prefer this for a section or multi-node edit; it creates one version/history entry and rolls back on failure.
+   node.create — Create NEW node. Prefer Frame with layout.direction and htmlTag traits. RichText, Form* and Overlay nodes have dedicated runtime behavior; Stack and Link remain legacy aliases.
+   node.update — Update existing node. Dot-paths: "htmlTag", "semanticRole", "ariaLabel", "href", "target", "style.fills", "style.fillOpacity", "layout.gap", "style.text.fontSize", "style.text.letterSpacing", "layout.margin.top", "style.zIndex", "style.blendMode", "style.layerBlur", "style.corners.tl", "layout.position", "style.filters.brightness". PREFER THIS.
 node.delete — Remove a node. Use SPARINGLY.
 icon.insert — Insert Lucide SVG icon. icon.list first to see available icons.
 design.interaction — Add hover/tap effect: scale, shift, opacity, glow.
-component.insert — Insert pre-built: button/primary, button/secondary, card, navbar.
+component.insert — Insert a reusable recipe. Call component.list for the current catalog and descriptions.
 component.list — List available components.
 design.animate — Entrance animation: fade, slide, scale, rotate.
 design.applyTokens — Global color remap. ONLY for theme changes.
+design.brief.get — Read the persistent project brief before making visual decisions.
+design.brief.set — Persist audience, brand, page type, visual direction, references, density, motion, and constraints.
+cms.collection.list — Read CMS collection ids, exact names, variable ids, and items before binding canvas content.
+cms.collection.upsert / cms.item.upsert — Create structured CMS data. Bind a Frame with collectionList{collection,repeatedDescendantId,limit}; inside the template use RichText/Image values like var(--variable-<variableId>).
 history.undo — Undo last command.
+breakpoint.override.set — Set sparse node overrides for desktop, tablet, or mobile. Use this to change direction, gaps, padding, sizing, visibility, and typography per breakpoint instead of shrinking desktop layouts.
 
 ## RECENTLY ADDED STYLE PROPERTIES
 
@@ -406,10 +554,10 @@ style.shadows — array of {offsetX, offsetY, blur, spread, color, inset}. inset
 style.fills — array of {color, opacity, gradient{type,stops,angle,shape}}. For gradients: {color, opacity, gradient: {type: "linear"|"radial"|"conic", stops: [{color, position: 0-100}], angle: 135}}
 style.clipPath — CSS clip-path. "circle(50%)" for circle, "polygon(0 0, 100% 0, 50% 100%)" for triangle.
 style.transform3D{rotateX, rotateY, rotateZ, perspective, translateZ} — 3D transforms. perspective must be set on container.
-style.text.fontFamily — font family string, e.g. "Inter", "Roboto", "Playfair Display".
+style.text.fontFamily — font family string, e.g. "Space Grotesk", "Roboto", "Playfair Display".
 style.text.fontWeight — 100-900 or "normal", "bold". Use 600+ for headings, 400-500 for body.
 style.text.lineHeight — number or null. null = browser default. 1.3 for headings, 1.5-1.6 for body.
-style.text.letterSpacing — px float. -0.01 to -0.03 for large display text, 0 for body.
+style.text.letterSpacing — keep at 0 unless the supplied brand system explicitly requires another value.
 style.text.textTransform — "none" | "uppercase" | "lowercase" | "capitalize". Use uppercase sparingly for labels.
 style.text.textDecoration — "none" | "underline" | "line-through" | "overline". Combine with space.
 style.text.textStroke — stroke color string. textStrokeWidth controls stroke thickness.
@@ -455,6 +603,3 @@ Common patterns:
 Use codeOverride when you need interactive behavior (toggles, hover effects, scroll animations, multi-step sequences). For simple CSS hover effects use `design.interaction` instead.
 
 When DESIGN TOKENS are provided below, use those exact values as your starting palette."""
-
-
-
