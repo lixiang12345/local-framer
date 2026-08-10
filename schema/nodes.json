@@ -139,6 +139,17 @@
           ],
           "default": null,
           "title": "Originalid"
+        },
+        "grid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GridConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -521,6 +532,43 @@
         }
       },
       "title": "GradientStop",
+      "type": "object"
+    },
+    "GridConfig": {
+      "description": "参考线网格 (Framer 风格布局网格) — 渲染在画布背景,辅助对齐。",
+      "properties": {
+        "type": {
+          "default": "columns",
+          "enum": [
+            "columns",
+            "rows",
+            "custom"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "columns": {
+          "default": 12,
+          "title": "Columns",
+          "type": "integer"
+        },
+        "gap": {
+          "default": 24,
+          "title": "Gap",
+          "type": "number"
+        },
+        "margin": {
+          "default": 80,
+          "title": "Margin",
+          "type": "number"
+        },
+        "visible": {
+          "default": true,
+          "title": "Visible",
+          "type": "boolean"
+        }
+      },
+      "title": "GridConfig",
       "type": "object"
     },
     "Interaction": {

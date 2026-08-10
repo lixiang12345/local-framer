@@ -65,3 +65,33 @@ def test_command_error(client):
                                           "params": {"nodeId": "nope", "props": {}}})
     assert r.json()["ok"] is False
     assert r.json()["error"]["code"] == -32602
+
+
+def test_command_reorder_via_http(client):
+    r = client.post("/api/command", json={"method": "node.create",
+                                          "params": {"type": "Frame", "props": {"name": "ReorderMe"}}})
+    nid = r.json()["result"]["nodeId"]
+    r = client.post("/api/command", json={"method": "node.reorder", "params": {"nodeId": nid, "action": "back"}})
+    assert r.json()["ok"] is True
+    tree = client.get("/api/state").json()
+    ids = [c["id"] for c in tree["root"]["children"]]
+    assert ids[0] == nid
+
+
+def test_command_grid_via_http(client):
+    from src.local_framer.models import Breakpoint
+
+    store = get_store()
+    store.apply(lambda tree: setattr(tree, "breakpoints", [
+        Breakpoint(id="desktop", name="Desktop", width=1440),
+        Breakpoint(id="mobile", name="Mobile", width=390),
+    ]))
+    r = client.post("/api/command", json={"method": "breakpoint.grid.set",
+                                          "params": {"grid": {"type": "columns", "columns": 12, "gap": 24, "margin": 80, "visible": True}}})
+    assert r.json()["ok"] is True
+    assert r.json()["result"]["grid"]["columns"] == 12
+    bp = next(b for b in get_store().tree.breakpoints if b.id == "desktop")
+    assert bp.grid is not None
+    r = client.post("/api/command", json={"method": "breakpoint.grid.clear", "params": {}})
+    assert r.json()["ok"] is True
+    assert next(b for b in get_store().tree.breakpoints if b.id == "desktop").grid is None

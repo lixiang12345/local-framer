@@ -80,6 +80,21 @@ export class ProtocolClient {
   deleteNode(nodeId: string) {
     return this.command("node.delete", { nodeId });
   }
+  cloneNode(nodeId: string) {
+    return this.command("node.clone", { nodeId });
+  }
+  reorderNode(nodeId: string, params: Record<string, unknown>) {
+    return this.command("node.reorder", { nodeId, ...params });
+  }
+  applyOps(ops: Array<{ method: string; params: Record<string, unknown> }>) {
+    return this.command("canvas.apply_ops", { ops });
+  }
+  gridSet(breakpointId: string, grid: Record<string, unknown>) {
+    return this.command("breakpoint.grid.set", { breakpointId, grid });
+  }
+  gridClear(breakpointId: string) {
+    return this.command("breakpoint.grid.clear", { breakpointId });
+  }
   insertComponent(componentId: string, parentId?: string) {
     return this.command("component.insert", { componentId, parentId });
   }

@@ -417,6 +417,7 @@ _BATCHABLE_METHODS = {
     "node.update",
     "node.delete",
     "node.clone",
+    "node.reorder",
     "assets.insertImage",
     "design.applyTokens",
     "component.insert",
@@ -597,6 +598,67 @@ def _remove_recursive(node: Node, node_id: str) -> bool:
         if _remove_recursive(c, node_id):
             return True
     return False
+
+
+@_register("node.reorder")
+def _reorder(store: Store, params: dict) -> dict:
+    """调整节点在父容器中的顺序 (影响自动布局排列与 DOM 层叠顺序)。
+
+    三种模式:
+      - index=N         绝对目标下标
+      - action=front    移到末尾 (最上层)
+      - action=back     移到开头 (最底层)
+      - 默认            按 delta (正数向后/更上,负数向前/更下)
+    """
+    node_id = params.get("nodeId")
+    if not isinstance(node_id, str):
+        raise CommandError(-32602, "nodeId 必填")
+    if node_id == store.tree.root.id:
+        raise CommandError(-32602, "不能调整根节点顺序")
+    action = params.get("action")
+    if action is not None and action not in {"front", "back"}:
+        raise CommandError(-32602, "action 只能是 front 或 back")
+    raw_index = params.get("index")
+    if raw_index is not None and (not isinstance(raw_index, int) or isinstance(raw_index, bool)):
+        raise CommandError(-32602, "index 必须是整数")
+    raw_delta = params.get("delta", 1)
+    if not isinstance(raw_delta, int) or isinstance(raw_delta, bool):
+        raise CommandError(-32602, "delta 必须是整数")
+
+    def _find_parent(node: Node, target: str) -> Node | None:
+        for child in node.children:
+            if child.id == target:
+                return node
+            found = _find_parent(child, target)
+            if found is not None:
+                return found
+        return None
+
+    parent = _find_parent(store.tree.root, node_id)
+    if parent is None:
+        raise CommandError(-32602, f"节点不存在: {node_id}")
+
+    def mutate(tree: NodeTree):
+        par = _find_parent(tree.root, node_id)
+        if par is None:
+            return
+        children = par.children
+        idx = next((i for i, c in enumerate(children) if c.id == node_id), -1)
+        if idx < 0:
+            return
+        child = children.pop(idx)
+        if raw_index is not None:
+            new_idx = max(0, min(len(children), raw_index))
+        elif action == "front":
+            new_idx = len(children)
+        elif action == "back":
+            new_idx = 0
+        else:
+            new_idx = max(0, min(len(children), idx + raw_delta))
+        children.insert(new_idx, child)
+
+    store.apply(mutate)
+    return {"nodeId": node_id, "index": raw_index, "version": store.version}
 
 
 @_register("node.clone")
@@ -1033,6 +1095,45 @@ def _set_breakpoint(store: Store, params: dict) -> dict:
         return {"breakpointId": bid, "version": store.version}
     version = store.apply(lambda tree: setattr(tree, "activeBreakpoint", bid))
     return {"breakpointId": bid, "version": version}
+
+
+@_register("breakpoint.grid.set")
+def _breakpoint_grid_set(store: Store, params: dict) -> dict:
+    """设置断点参考线网格 (columns/rows/custom + 列数/间距/边距/可见性)。"""
+    from .models import GridConfig
+
+    bp_id = params.get("breakpointId") or store.tree.activeBreakpoint
+    if not any(b.id == bp_id for b in store.tree.breakpoints):
+        raise CommandError(-32602, f"断点不存在: {bp_id}")
+    grid_params = params.get("grid")
+    if not isinstance(grid_params, dict) or not grid_params:
+        raise CommandError(-32602, "grid 必须是非空对象 {type, columns, gap, margin, visible}")
+    try:
+        grid = GridConfig.model_validate(grid_params)
+    except Exception as exc:
+        raise CommandError(-32602, f"grid 参数无效: {exc}") from exc
+
+    def mutate(tree: NodeTree):
+        for bp in tree.breakpoints:
+            if bp.id == bp_id:
+                bp.grid = grid
+
+    version = store.apply(mutate)
+    return {"breakpointId": bp_id, "grid": grid.model_dump(), "version": version}
+
+
+@_register("breakpoint.grid.clear")
+def _breakpoint_grid_clear(store: Store, params: dict) -> dict:
+    """清除断点的参考线网格。"""
+    bp_id = params.get("breakpointId") or store.tree.activeBreakpoint
+
+    def mutate(tree: NodeTree):
+        for bp in tree.breakpoints:
+            if bp.id == bp_id:
+                bp.grid = None
+
+    version = store.apply(mutate)
+    return {"breakpointId": bp_id, "grid": None, "version": version}
 
 
 @_register("breakpoint.override.set")

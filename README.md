@@ -71,7 +71,7 @@ npm run dev
 
 ### Agent 协议
 
-画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 35 个方法(单一 schema 驱动):
+画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 40 个方法(单一 schema 驱动):
 
 ```
 node.create / node.update / node.delete / node.clone
@@ -141,7 +141,7 @@ breakpoint.list / breakpoint.set / breakpoint.override.set
 三层契约严格一一对应,**schemata 由实现自动生成**,并有测试守卫防止漂移:
 
 - Python `models.py` ↔ TypeScript `types.ts` — 21 个模型字段级一致
-- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 35 方法一致
+- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 40 方法一致
 - `schema/nodes.json` — 由 `NodeTree.model_json_schema()` 生成
 
 重新生成 schema:

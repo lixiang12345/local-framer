@@ -144,6 +144,17 @@ PARAM_SCHEMAS: dict[str, dict] = {
                        "parentId": {"type": "string", "description": "缺省复制到原父节点"}},
         "required": ["nodeId"], "additionalProperties": False,
     },
+    "node.reorder": {
+        "type": "object",
+        "properties": {
+            "nodeId": {"type": "string", "description": "要调整顺序的节点"},
+            "action": {"type": "string", "enum": ["front", "back"],
+                        "description": "front=移到最上/末尾, back=移到最下/开头"},
+            "index": {"type": "integer", "description": "绝对目标下标 (与 action 二选一)"},
+            "delta": {"type": "integer", "description": "相对步进, 正=向后 (更上), 负=向前 (更下); 默认 1"},
+        },
+        "required": ["nodeId"], "additionalProperties": False,
+    },
     "selection.set": {
         "type": "object",
         "properties": {"nodeIds": {"type": "array", "items": {"type": "string"}}},
@@ -331,6 +342,32 @@ PARAM_SCHEMAS: dict[str, dict] = {
         "properties": {"breakpointId": {"type": "string", "description": "desktop | tablet | mobile"}},
         "required": ["breakpointId"], "additionalProperties": False,
     },
+    "breakpoint.grid.set": {
+        "type": "object",
+        "properties": {
+            "breakpointId": {"type": "string", "description": "可选,默认当前断点"},
+            "grid": {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "enum": ["columns", "rows", "custom"], "default": "columns"},
+                    "columns": {"type": "integer", "minimum": 1, "maximum": 48, "default": 12},
+                    "gap": {"type": "number", "minimum": 0, "default": 24},
+                    "margin": {"type": "number", "minimum": 0, "default": 80},
+                    "visible": {"type": "boolean", "default": True},
+                },
+                "required": ["type", "columns"],
+                "description": "布局网格配置。columns=竖列参考线, rows=横排参考线。",
+            },
+        },
+        "required": ["grid"], "additionalProperties": False,
+    },
+    "breakpoint.grid.clear": {
+        "type": "object",
+        "properties": {
+            "breakpointId": {"type": "string", "description": "可选,默认当前断点"},
+        },
+        "additionalProperties": False,
+    },
     "breakpoint.override.set": {
         "type": "object",
         "properties": {
@@ -376,6 +413,9 @@ _DESCRIPTIONS = {
     "node.update": "局部更新节点属性 (支持点路径)",
     "node.delete": "删除节点及其子树",
     "node.clone": "复制节点",
+    "node.reorder": "调整节点在父容器中的顺序 (影响自动布局顺序与层叠); action=front/back 或 delta 步进或 index 绝对下标",
+    "breakpoint.grid.set": "为断点设置布局参考线网格 (columns 列/rows 行/自定义 + 列数/间距/边距/可见性)",
+    "breakpoint.grid.clear": "清除断点的参考线网格",
     "selection.set": "设置画布选区",
     "selection.get": "读取画布选区",
     "history.undo": "撤销上一步",

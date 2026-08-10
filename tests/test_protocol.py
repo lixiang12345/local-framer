@@ -899,3 +899,92 @@ def test_image_search_rejects_oversized_responses(store, monkeypatch):
     monkeypatch.setattr(protocol_module.urlrequest, "urlopen", lambda request, timeout: OversizedResponse())
     with pytest.raises(CommandError, match="响应过大"):
         call(store, "assets.searchImages", {"query": "facade"})
+
+
+
+
+# ---------- P1: node.reorder / breakpoint.grid ----------
+
+def _make_children(store, count: int = 3):
+    """在根下追加 count 个 Frame 子节点, 返回 id 列表 (追加顺序)。"""
+    ids: list[str] = []
+    for i in range(count):
+        r = call(store, "node.create", {"type": "Frame", "props": {"name": f"Child{i}", "frame": {"x": i * 120, "y": 0, "width": 100, "height": 60}}})
+        ids.append(r["nodeId"])
+    return ids
+
+
+def test_reorder_node_by_delta(store):
+    ids = _make_children(store)
+    before = [c.id for c in store.tree.root.children]
+    call(store, "node.reorder", {"nodeId": ids[0], "delta": 2})
+    after = [c.id for c in store.tree.root.children]
+    assert after.index(ids[0]) == before.index(ids[0]) + 2
+
+
+def test_reorder_node_to_front_and_back(store):
+    ids = _make_children(store)
+    call(store, "node.reorder", {"nodeId": ids[1], "action": "front"})
+    assert [c.id for c in store.tree.root.children][-1] == ids[1]
+    call(store, "node.reorder", {"nodeId": ids[1], "action": "back"})
+    assert [c.id for c in store.tree.root.children][0] == ids[1]
+
+
+def test_reorder_node_to_absolute_index(store):
+    ids = _make_children(store)
+    call(store, "node.reorder", {"nodeId": ids[-1], "index": 1})
+    assert [c.id for c in store.tree.root.children][1] == ids[-1]
+
+
+def test_reorder_undo_restores_order(store):
+    ids = _make_children(store)
+    before = [c.id for c in store.tree.root.children]
+    call(store, "node.reorder", {"nodeId": ids[2], "action": "back"})
+    assert [c.id for c in store.tree.root.children][0] == ids[2]
+    call(store, "history.undo")
+    assert [c.id for c in store.tree.root.children] == before
+
+
+def test_reorder_rejects_root_and_unknown(store):
+    with pytest.raises(CommandError, match="根节点"):
+        call(store, "node.reorder", {"nodeId": store.tree.root.id})
+    with pytest.raises(CommandError, match="节点不存在"):
+        call(store, "node.reorder", {"nodeId": "missing"})
+
+
+def _with_breakpoint(store, bid="tablet"):
+    from src.local_framer.models import Breakpoint
+    store.apply(lambda tree: setattr(tree, "breakpoints", [
+        Breakpoint(id="desktop", name="Desktop", width=1440),
+        Breakpoint(id=bid, name=bid.title(), width=768),
+    ]))
+    return bid
+
+
+def test_breakpoint_grid_set_and_clear(store):
+    bp_id = _with_breakpoint(store)
+    r = call(store, "breakpoint.grid.set", {"breakpointId": bp_id, "grid": {"type": "columns", "columns": 12, "gap": 24, "margin": 80, "visible": True}})
+    assert r["grid"]["columns"] == 12
+    bp = next(b for b in store.tree.breakpoints if b.id == bp_id)
+    assert bp.grid is not None and bp.grid.type == "columns"
+
+    r2 = call(store, "breakpoint.grid.clear", {"breakpointId": bp_id})
+    assert r2["grid"] is None
+    bp = next(b for b in store.tree.breakpoints if b.id == bp_id)
+    assert bp.grid is None
+
+
+def test_breakpoint_grid_defaults_to_active_breakpoint(store):
+    bp_id = _with_breakpoint(store)
+    call(store, "breakpoint.set", {"breakpointId": bp_id})
+    call(store, "breakpoint.grid.set", {"grid": {"type": "rows", "columns": 4}})
+    active = next(b for b in store.tree.breakpoints if b.id == store.tree.activeBreakpoint)
+    assert active.grid is not None and active.grid.type == "rows"
+
+
+def test_breakpoint_grid_rejects_bad_params(store):
+    bp_id = _with_breakpoint(store)
+    with pytest.raises(CommandError, match="grid"):
+        call(store, "breakpoint.grid.set", {"grid": "nope"})
+    with pytest.raises(CommandError, match="断点不存在"):
+        call(store, "breakpoint.grid.set", {"breakpointId": "nope", "grid": {"type": "columns", "columns": 6}})

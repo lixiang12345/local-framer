@@ -188,12 +188,21 @@ export interface Variant {
   overrides: Record<string, unknown>;
 }
 
+export interface GridConfig {
+  type: "columns" | "rows" | "custom";
+  columns: number;
+  gap: number;
+  margin: number;
+  visible: boolean;
+}
+
 export interface Breakpoint {
   id: string;
   name: string;
   width: number;
   unit: string;
   overrides?: Record<string, Record<string, unknown>>;
+  grid?: GridConfig | null;
 }
 
 export interface TriggerCondition {

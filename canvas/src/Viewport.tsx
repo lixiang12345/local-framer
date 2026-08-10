@@ -27,6 +27,8 @@ interface ViewState { x: number; y: number; scale: number; }
 interface FullFrame { x: number; y: number; width: number; height: number; }
 interface EditableFrame { x: number; y: number; width?: number; height?: number; }
 
+interface DragMember { nodeId: string; orig: { x: number; y: number }; last: { x: number; y: number }; }
+
 interface DragSession {
   mode: "move" | ResizeKind;
   nodeId: string;
@@ -37,27 +39,38 @@ interface DragSession {
   cands: WorldRect[];
   last: FullFrame;
   moved: boolean;
+  members: DragMember[]; // 多选分组拖拽 (含 primary)
 }
 
 interface Props {
   root: LFNode;
   collections: CMSCollection[];
   selectedId: string | null;
+  selectedIds: string[];
   hoveredId: string | null;
   activityNodeIds: string[];
   viewRef: React.MutableRefObject<ViewState>;
-  onSelect: (node: LFNode) => void;
+  editingId: string | null;
+  activeGrid: { type: string; columns: number; gap: number; margin: number; visible: boolean } | null;
+  onSelect: (node: LFNode, ev: React.MouseEvent) => void;
+  onToggleSelect: (node: LFNode) => void;
+  onSelectMany: (ids: string[]) => void;
   onHover: (id: string | null) => void;
   onNodeDragStart: (node: LFNode) => boolean; // false = 拒绝 (如根节点)
   onNodeDragMove: (nodeId: string, frame: EditableFrame) => void;
   onNodeDragCommit: (nodeId: string, frame: EditableFrame) => void;
   onBackgroundClick: () => void;
   onLayoutReport: (report: Record<string, unknown>) => void;
+  onStartTextEdit: (node: LFNode) => void;
+  onCommitTextEdit: (nodeId: string, content: string) => void;
+  onCancelTextEdit: () => void;
 }
 
 export function Viewport({
-  root, collections, selectedId, hoveredId, activityNodeIds, viewRef, onSelect, onHover,
+  root, collections, selectedId, selectedIds, hoveredId, activityNodeIds, viewRef, editingId, activeGrid,
+  onSelect, onToggleSelect, onSelectMany, onHover,
   onNodeDragStart, onNodeDragMove, onNodeDragCommit, onBackgroundClick, onLayoutReport,
+  onStartTextEdit, onCommitTextEdit, onCancelTextEdit,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [view, setViewState] = useState<ViewState>(viewRef.current);
@@ -76,6 +89,10 @@ export function Viewport({
   const suppressClick = useRef(false); // 拖拽结束紧接的 click 事件作用于公共祖先,应忽略
   const [snapGuides, setSnapGuides] = useState<{ vx: number | null; vy: number | null }>({ vx: null, vy: null });
   const [selRect, setSelRect] = useState<{ l: number; t: number; w: number; h: number } | null>(null);
+  const [multiSelRects, setMultiSelRects] = useState<Array<{ id: string; l: number; t: number; w: number; h: number }>>([]);
+  const [editRect, setEditRect] = useState<{ l: number; t: number; w: number; h: number } | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{ l: number; t: number; w: number; h: number } | null>(null);
+  const marquee = useRef<{ x0: number; y0: number } | null>(null);
 
   const dragMoveFrame = useRef<number | null>(null);
   const pendingDragPoint = useRef<{ x: number; y: number } | null>(null);
@@ -248,6 +265,20 @@ export function Viewport({
         ses.last = { ...ses.last, x: nx, y: ny };
         onNodeDragMove(ses.nodeId, { x: nx, y: ny });
       }
+      // 分组拖拽: 其余成员按相同偏移移动
+      if (ses.members.length > 1) {
+        const dx = nx - ses.orig.x;
+        const dy = ny - ses.orig.y;
+        for (const member of ses.members) {
+          if (member.nodeId === ses.nodeId) continue;
+          const mx = Math.round(member.orig.x + dx);
+          const my = Math.round(member.orig.y + dy);
+          if (mx !== member.last.x || my !== member.last.y) {
+            member.last = { x: mx, y: my };
+            onNodeDragMove(member.nodeId, { x: mx, y: my });
+          }
+        }
+      }
       const guides = res.vx != null || res.vy != null ? { vx: res.vx, vy: res.vy } : { vx: null, vy: null };
       setSnapGuides((prev) => prev.vx === guides.vx && prev.vy === guides.vy ? prev : guides);
     } else {
@@ -293,6 +324,12 @@ export function Viewport({
     window.removeEventListener("pointerup", onGlobalUp);
     window.removeEventListener("pointercancel", onGlobalUp);
     if (ses && ses.moved) {
+      if (ses.members.length > 1) {
+        for (const member of ses.members) {
+          if (member.nodeId === ses.nodeId) continue;
+          onNodeDragCommit(member.nodeId, { x: member.last.x, y: member.last.y });
+        }
+      }
       onNodeDragCommit(ses.nodeId, ses.last);
       suppressClick.current = true;
       setTimeout(() => { suppressClick.current = false; }, 0);
@@ -311,10 +348,21 @@ export function Viewport({
     });
     if (root.frame.width > 0 && root.frame.height > 0) cands.push({ x: 0, y: 0, w: root.frame.width, h: root.frame.height });
 
+    const members: DragMember[] = [{ nodeId: node.id, orig: { x: node.frame.x, y: node.frame.y }, last: { x: node.frame.x, y: node.frame.y } }];
+    if (mode === "move" && selectedIds.length > 1 && selectedIds.includes(node.id)) {
+      for (const nid of selectedIds) {
+        if (nid === node.id) continue;
+        const n = findNode(root, nid);
+        if (n && n.id !== root.id) {
+          members.push({ nodeId: nid, orig: { x: n.frame.x, y: n.frame.y }, last: { x: n.frame.x, y: n.frame.y } });
+        }
+      }
+    }
+
     session.current = {
       mode, nodeId: node.id, startCX: ev.clientX, startCY: ev.clientY,
       orig: { x: node.frame.x, y: node.frame.y, width: node.frame.width, height: node.frame.height },
-      startWorld, cands, moved: false,
+      startWorld, cands, moved: false, members,
       last: { x: node.frame.x, y: node.frame.y, width: node.frame.width, height: node.frame.height },
     };
     window.addEventListener("pointermove", onGlobalMove);
@@ -331,19 +379,84 @@ export function Viewport({
   }, [onNodeDragStart, startSession]);
 
   const onHandleDown = useCallback((kind: ResizeKind, ev: React.PointerEvent) => {
-    if (!selectedId) return;
+    if (!selectedId || editingId) return;
     ev.preventDefault();
     ev.stopPropagation();
     const node = findNode(root, selectedId);
     if (!node) return;
     startSession(node, kind, ev);
-  }, [root, selectedId, startSession]);
+  }, [editingId, root, selectedId, startSession]);
 
   // 节点点击选择:拖拽结束后的浏览器 click 落在公共祖先上,应吞掉这一次
-  const handleNodeClick = useCallback((node: LFNode) => {
+  const handleNodeClick = useCallback((node: LFNode, ev: React.MouseEvent) => {
     if (suppressClick.current) { suppressClick.current = false; return; }
-    onSelect(node);
+    onSelect(node, ev);
   }, [onSelect]);
+
+  // ---------- 框选 (Shift + 背景拖拽) ----------
+  const collectMarqueeSelection = useCallback((x0: number, y0: number, x1: number, y1: number) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const cr = container.getBoundingClientRect();
+    const v = viewRef.current;
+    const wx0 = (Math.min(x0, x1) - cr.left - v.x) / v.scale;
+    const wx1 = (Math.max(x0, x1) - cr.left - v.x) / v.scale;
+    const wy0 = (Math.min(y0, y1) - cr.top - v.y) / v.scale;
+    const wy1 = (Math.max(y0, y1) - cr.top - v.y) / v.scale;
+    const hit: string[] = [];
+    const parentMap = new Map<string, string | null>();
+    const walk = (node: LFNode, parentId: string | null) => {
+      parentMap.set(node.id, parentId);
+      for (const child of node.children) walk(child, node.id);
+    };
+    walk(root, null);
+    for (const el of Array.from(container.querySelectorAll<HTMLElement>("[data-node-id]"))) {
+      const nid = el.dataset.nodeId!;
+      if (nid === root.id) continue;
+      const r = el.getBoundingClientRect();
+      const rx0 = (r.left - cr.left - v.x) / v.scale;
+      const ry0 = (r.top - cr.top - v.y) / v.scale;
+      const rx1 = rx0 + r.width / v.scale;
+      const ry1 = ry0 + r.height / v.scale;
+      if (rx1 >= wx0 && rx0 <= wx1 && ry1 >= wy0 && ry0 <= wy1) hit.push(nid);
+    }
+    const hitSet = new Set(hit);
+    const hasAncestor = (nid: string): boolean => {
+      let parentId = parentMap.get(nid);
+      while (parentId != null && parentId !== root.id) {
+        if (hitSet.has(parentId)) return true;
+        parentId = parentMap.get(parentId);
+      }
+      return false;
+    };
+    const shallow = hit.filter((id) => !hasAncestor(id));
+    onSelectMany(shallow);
+  }, [onSelectMany, root, viewRef]);
+
+  const onMarqueeMove = useCallback((e: PointerEvent) => {
+    const m = marquee.current;
+    if (!m) return;
+    const cr = containerRef.current!.getBoundingClientRect();
+    setMarqueeRect({
+      l: Math.min(m.x0, e.clientX) - cr.left,
+      t: Math.min(m.y0, e.clientY) - cr.top,
+      w: Math.abs(e.clientX - m.x0),
+      h: Math.abs(e.clientY - m.y0),
+    });
+  }, []);
+
+  const onMarqueeUp = useCallback((e: PointerEvent) => {
+    const m = marquee.current;
+    marquee.current = null;
+    setMarqueeRect(null);
+    window.removeEventListener("pointermove", onMarqueeMove);
+    window.removeEventListener("pointerup", onMarqueeUp);
+    window.removeEventListener("pointercancel", onMarqueeUp);
+    if (!m) return;
+    if (Math.abs(e.clientX - m.x0) + Math.abs(e.clientY - m.y0) > 3) {
+      collectMarqueeSelection(m.x0, m.y0, e.clientX, e.clientY);
+    }
+  }, [collectMarqueeSelection, onMarqueeMove]);
 
   // ---------- 平移 / 背景 ----------
 
@@ -353,13 +466,24 @@ export function Viewport({
     // The root frame is the artboard surface, not a movable layer. Treat its
     // empty area as canvas background after NodeView declines the root drag.
     const onBackground = !nodeTarget || nodeTarget.dataset.nodeId === root.id;
+    // Shift + 背景左键 → 框选 (多选)
+    if (ev.shiftKey && ev.button === 0 && onBackground) {
+      ev.preventDefault();
+      const cr = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+      marquee.current = { x0: ev.clientX, y0: ev.clientY };
+      setMarqueeRect({ l: ev.clientX - cr.left, t: ev.clientY - cr.top, w: 0, h: 0 });
+      window.addEventListener("pointermove", onMarqueeMove);
+      window.addEventListener("pointerup", onMarqueeUp);
+      window.addEventListener("pointercancel", onMarqueeUp);
+      return;
+    }
     if (shouldStartPan(ev.button, spaceDown.current, onBackground)) {
       ev.preventDefault();
       (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
       pan.current = { sx: ev.clientX, sy: ev.clientY, vx: viewRef.current.x, vy: viewRef.current.y };
       if (ev.button === 0 && onBackground) bgDown.current = { x: ev.clientX, y: ev.clientY };
     }
-  }, [root.id, viewRef]);
+  }, [onMarqueeMove, onMarqueeUp, root.id, viewRef]);
 
   const applyPanMove = useCallback((clientX: number, clientY: number) => {
     const current = pan.current;
@@ -407,17 +531,62 @@ export function Viewport({
     window.removeEventListener("pointermove", onGlobalMove);
     window.removeEventListener("pointerup", onGlobalUp);
     window.removeEventListener("pointercancel", onGlobalUp);
-  }, [onGlobalMove, onGlobalUp]);
+    window.removeEventListener("pointermove", onMarqueeMove);
+    window.removeEventListener("pointerup", onMarqueeUp);
+    window.removeEventListener("pointercancel", onMarqueeUp);
+  }, [onGlobalMove, onGlobalUp, onMarqueeMove, onMarqueeUp]);
 
-  // 选中矩形 (把手定位)
+  // 选中矩形 (把手定位) + 多选轮廓 + 文本编辑框定位
   useLayoutEffect(() => {
-    if (!selectedId) { setSelRect(null); return; }
-    const el = containerRef.current?.querySelector(`[data-node-id="${selectedId}"]`);
-    if (!el) { setSelRect(null); return; }
-    const cr = containerRef.current!.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    setSelRect({ l: r.left - cr.left, t: r.top - cr.top, w: r.width, h: r.height });
-  }, [root, selectedId, view, viewRef]);
+    const container = containerRef.current;
+    const cr = container?.getBoundingClientRect();
+    if (!container || !cr) {
+      setSelRect(null); setMultiSelRects([]); setEditRect(null);
+      return;
+    }
+    if (selectedId) {
+      const el = container.querySelector(`[data-node-id="${selectedId}"]`);
+      if (el) {
+        const r = el.getBoundingClientRect();
+        setSelRect({ l: r.left - cr.left, t: r.top - cr.top, w: r.width, h: r.height });
+      } else {
+        setSelRect(null);
+      }
+    } else {
+      setSelRect(null);
+    }
+    const rects: Array<{ id: string; l: number; t: number; w: number; h: number }> = [];
+    for (const id of selectedIds) {
+      if (id === selectedId) continue;
+      const el = container.querySelector(`[data-node-id="${id}"]`);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      rects.push({ id, l: r.left - cr.left, t: r.top - cr.top, w: r.width, h: r.height });
+    }
+    setMultiSelRects(rects);
+    if (editingId) {
+      const el = container.querySelector(`[data-node-id="${editingId}"]`);
+      if (el) {
+        const r = el.getBoundingClientRect();
+        setEditRect({ l: r.left - cr.left, t: r.top - cr.top, w: r.width, h: r.height });
+      } else {
+        setEditRect(null);
+      }
+    } else {
+      setEditRect(null);
+    }
+  }, [root, selectedId, selectedIds, editingId, view, viewRef]);
+
+  // 双击节点 → 画布内文本编辑
+  const handleDoubleClick = useCallback((ev: React.MouseEvent) => {
+    const target = ev.target as HTMLElement;
+    const el = target.closest("[data-node-id]") as HTMLElement | null;
+    if (!el) return;
+    const node = findNode(root, el.dataset.nodeId!);
+    if (!node) return;
+    ev.preventDefault();
+    onStartTextEdit(node);
+  }, [onStartTextEdit, root]);
 
   const worldStyle: React.CSSProperties = {
     position: "absolute", left: 0, top: 0,
@@ -448,6 +617,77 @@ export function Viewport({
     </div>
   ) : null;
 
+  // 网格参考线 (断点级配置)
+  const gridLines: React.ReactNode[] = [];
+  if (activeGrid?.visible) {
+    const g = activeGrid;
+    const W = root.frame.width;
+    const H = root.frame.height;
+    const n = Math.max(1, Math.floor(g.columns || 1));
+    const drawVertical = g.type === "columns" || g.type === "custom";
+    const drawHorizontal = g.type === "rows" || g.type === "custom";
+    if (drawVertical && W > 0) {
+      const innerW = Math.max(0, W - g.margin * 2 - g.gap * (n - 1));
+      const colW = innerW / n;
+      for (let i = 0; i <= n; i += 1) {
+        const x = g.margin + i * (colW + g.gap);
+        const isEdge = i === 0 || i === n;
+        gridLines.push(
+          <div key={`gv${i}`} style={{
+            position: "absolute", left: x * view.scale + view.x, top: view.y, width: 1, height: H * view.scale,
+            background: isEdge ? "rgba(110,86,207,0.5)" : "rgba(110,86,207,0.3)", pointerEvents: "none", zIndex: 4,
+          }} />,
+        );
+      }
+    }
+    if (drawHorizontal && H > 0) {
+      const innerH = Math.max(0, H - g.margin * 2 - g.gap * (n - 1));
+      const rowH = innerH / n;
+      for (let i = 0; i <= n; i += 1) {
+        const y = g.margin + i * (rowH + g.gap);
+        const isEdge = i === 0 || i === n;
+        gridLines.push(
+          <div key={`gh${i}`} style={{
+            position: "absolute", top: y * view.scale + view.y, left: view.x, height: 1, width: W * view.scale,
+            background: isEdge ? "rgba(110,86,207,0.5)" : "rgba(110,86,207,0.3)", pointerEvents: "none", zIndex: 4,
+          }} />,
+        );
+      }
+    }
+  }
+
+  // 画布内文本编辑器
+  const editorNode = editingId ? findNode(root, editingId) : null;
+  const editFontSize = Math.max(8, (editorNode?.style.text?.fontSize ?? 16) * view.scale);
+  const editLineHeight = editorNode?.style.text?.lineHeight ?? 1.4;
+  const editor = editingId && editRect && editorNode ? (
+    <textarea
+      autoFocus
+      defaultValue={typeof editorNode.content === "string" ? editorNode.content : ""}
+      spellCheck={false}
+      onInput={(ev) => {
+        const el = ev.target as HTMLTextAreaElement;
+        el.style.height = "auto";
+        el.style.height = `${el.scrollHeight}px`;
+      }}
+      onBlur={(ev) => onCommitTextEdit(editingId, ev.target.value)}
+      onKeyDown={(ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Escape") { ev.preventDefault(); onCancelTextEdit(); }
+        else if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") { ev.preventDefault(); (ev.target as HTMLTextAreaElement).blur(); }
+      }}
+      onPointerDown={(ev) => ev.stopPropagation()}
+      style={{
+        position: "absolute", left: editRect.l, top: editRect.t, width: Math.max(32, editRect.w - 2),
+        minHeight: editRect.h - 2, fontSize: editFontSize, lineHeight: editLineHeight,
+        padding: 0, margin: 0, border: "1px solid #6E56CF", background: "rgba(255,255,255,0.92)",
+        color: "inherit", outline: "none", zIndex: 20, boxSizing: "border-box",
+        fontFamily: "inherit", resize: "none", whiteSpace: "pre-wrap", overflow: "hidden",
+        display: "block",
+      }}
+    />
+  ) : null;
+
   return (
     <div ref={containerRef} className="viewport"
       onWheel={onWheel}
@@ -455,7 +695,12 @@ export function Viewport({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      onKeyDown={(ev) => { if (ev.code === "Space") { spaceDown.current = true; ev.preventDefault(); } }}
+      onDoubleClick={handleDoubleClick}
+      onKeyDown={(ev) => {
+        const tag = (ev.target as HTMLElement)?.tagName;
+        if (tag === "TEXTAREA" || tag === "INPUT") return;
+        if (ev.code === "Space") { spaceDown.current = true; ev.preventDefault(); }
+      }}
       onKeyUp={(ev) => { if (ev.code === "Space") spaceDown.current = false; }}
       onMouseMove={(ev) => { const el = (ev.target as HTMLElement).closest("[data-node-id]") as HTMLElement | null; onHover(el ? el.dataset.nodeId! : null); }}
       tabIndex={0}
@@ -471,8 +716,16 @@ export function Viewport({
         <NodeView node={root} collections={collections} onSelect={handleNodeClick} onDragStart={beginNodeDrag} selectedId={selectedId} hoveredId={hoveredId} activityNodeIds={activityNodeIds} />
       </div>
 
+      {gridLines}
       {handles}
+      {multiSelRects.map((r) => (
+        <div key={r.id} style={{ position: "absolute", left: r.l, top: r.t, width: r.w, height: r.h, border: "1px solid rgba(110,86,207,0.55)", boxSizing: "border-box", pointerEvents: "none", zIndex: 4 }} />
+      ))}
       {guides}
+      {marqueeRect && (
+        <div style={{ position: "absolute", left: marqueeRect.l, top: marqueeRect.t, width: marqueeRect.w, height: marqueeRect.h, border: "1px solid #6E56CF", background: "rgba(110,86,207,0.08)", pointerEvents: "none", zIndex: 6 }} />
+      )}
+      {editor}
 
       <div style={{ position: "absolute", right: 12, top: 12, fontSize: 12, color: "#71717A", background: "rgba(255,255,255,0.85)", padding: "2px 8px", borderRadius: 6, pointerEvents: "none" }}>
         {Math.round(view.scale * 100)}%

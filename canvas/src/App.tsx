@@ -41,13 +41,18 @@ export function App() {
   const [activeBp, setActiveBp] = useState("desktop");
   const [activeTab, setActiveTab] = useState("chat");
   const [activityNodeIds, setActivityNodeIds] = useState<string[]>([]);
+  // P1: 多选 + 画布内文本编辑
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   const treeRef = useRef<LFNode | null>(null);
   const versionRef = useRef(0);
   const recoveryInFlightRef = useRef(false);
   const viewRef = useRef({ x: 80, y: 60, scale: 0.7 });
   const screenshotHostRef = useRef<HTMLDivElement | null>(null);
+  const selectedIdsRef = useRef<string[]>([]);
   useEffect(() => { treeRef.current = tree; }, [tree]);
+  useEffect(() => { selectedIdsRef.current = selectedIds; }, [selectedIds]);
 
   const applySnapshot = useCallback((snapshot: TreeSnapshot) => {
     treeRef.current = snapshot.root;
@@ -170,8 +175,27 @@ export function App() {
   }, [renderedTree, selectedId]);
 
   const selectNode = useCallback((node: LFNode) => {
+    setSelectedIds([node.id]);
     setSelectedId(node.id);
+    setEditingId(null);
     clientRef.current?.command("selection.set", { nodeIds: [node.id] }).catch(() => {});
+  }, []);
+
+  // Shift+点击: 加入/移出多选 (最后一个操作的对象为 primary)
+  const toggleSelect = useCallback((node: LFNode) => {
+    const current = selectedIdsRef.current;
+    const has = current.includes(node.id);
+    const next = has ? current.filter((id) => id !== node.id) : [...current, node.id];
+    setSelectedIds(next);
+    setSelectedId(next.length ? next[next.length - 1] : null);
+    clientRef.current?.command("selection.set", { nodeIds: next }).catch(() => {});
+  }, []);
+
+  // 框选: 选中交叉命中的最浅层节点
+  const selectMany = useCallback((ids: string[]) => {
+    setSelectedIds(ids);
+    setSelectedId(ids.length ? ids[ids.length - 1] : null);
+    clientRef.current?.command("selection.set", { nodeIds: ids }).catch(() => {});
   }, []);
 
   const updateNode = useCallback((nodeId: string, props: Record<string, unknown>) => {
@@ -190,6 +214,29 @@ export function App() {
       });
   }, [activeBp, refreshTree, trackCommandVersion]);
 
+  // Inspector 批量应用: 多选时把属性应用到全部选中节点 (排除根)
+  const handleInspectorUpdate = useCallback((nodeId: string, props: Record<string, unknown>) => {
+    const ids = selectedIdsRef.current;
+    if (ids.length > 1 && ids.includes(nodeId)) {
+      const targets = ids.filter((id) => id !== tree?.id);
+      if (targets.length <= 1) { updateNode(nodeId, props); return; }
+      if (activeBp === "desktop") {
+        const ops = targets.map((id) => ({ method: "node.update", params: { nodeId: id, props } }));
+        setTree((current) => {
+          if (!current) return current;
+          let next = current;
+          for (const id of targets) next = patchTree(next, id, props);
+          return next;
+        });
+        clientRef.current?.applyOps(ops).then(trackCommandVersion).catch(() => { refreshTree().catch(() => {}); });
+      } else {
+        targets.forEach((id) => updateNode(id, props));
+      }
+    } else {
+      updateNode(nodeId, props);
+    }
+  }, [activeBp, refreshTree, trackCommandVersion, tree, updateNode]);
+
   // ---------- 画布拖拽 / 缩放 ----------
 
   const frameProps = (f: FrameProps): Record<string, unknown> => {
@@ -201,9 +248,10 @@ export function App() {
   const onNodeDragStart = useCallback((node: LFNode) => {
     const rootNode = treeRef.current;
     if (rootNode && node.id === rootNode.id) return false; // 根节点不可移动
-    if (selectedId !== node.id) selectNode(node);
+    if (editingId) return false; // 编辑文本时不触发拖拽
+    if (!selectedIdsRef.current.includes(node.id)) selectNode(node);
     return true;
-  }, [selectedId, selectNode]);
+  }, [editingId, selectNode]);
 
   const onNodeDragMove = useCallback((nodeId: string, f: FrameProps) => {
     const props = frameProps(f);
@@ -224,18 +272,54 @@ export function App() {
   }, [activeBp, refreshTree, trackCommandVersion]);
 
   const onBackgroundClick = useCallback(() => {
+    setSelectedIds([]);
     setSelectedId(null);
+    setEditingId(null);
     clientRef.current?.command("selection.set", { nodeIds: [] }).catch(() => {});
   }, []);
 
+  // Viewport 点击: shift → 多选切换, 否则单选
+  const handleCanvasSelect = useCallback((node: LFNode, ev: React.MouseEvent) => {
+    if (ev.shiftKey) toggleSelect(node); else selectNode(node);
+  }, [selectNode, toggleSelect]);
+
   const nudge = useCallback((dx: number, dy: number) => {
     const t = renderedTree;
-    if (!t || !selectedId) return;
-    const n = findNode(t, selectedId);
-    if (!n || n.id === t.id) return;
-    const props = { "frame.x": n.frame.x + dx, "frame.y": n.frame.y + dy };
-    updateNode(selectedId, props);
-  }, [renderedTree, selectedId, updateNode]);
+    const ids = selectedIdsRef.current.filter((id) => id !== t?.id);
+    if (!t || !ids.length) return;
+    if (activeBp === "desktop") {
+      const ops: Array<{ method: string; params: Record<string, unknown> }> = [];
+      for (const id of ids) {
+        const n = findNode(t, id);
+        if (!n || n.id === t.id) continue;
+        ops.push({
+          method: "node.update",
+          params: { nodeId: id, props: { "frame.x": n.frame.x + dx, "frame.y": n.frame.y + dy } },
+        });
+      }
+      if (!ops.length) return;
+      if (ops.length === 1) {
+        updateNode(ops[0].params.nodeId as string, ops[0].params.props as Record<string, unknown>);
+      } else {
+        setTree((current) => {
+          if (!current) return current;
+          let next = current;
+          for (const op of ops) {
+            const p = op.params.props as Record<string, unknown>;
+            next = patchTree(next, op.params.nodeId as string, p);
+          }
+          return next;
+        });
+        clientRef.current?.applyOps(ops).then(trackCommandVersion).catch(() => {});
+      }
+    } else {
+      for (const id of ids) {
+        const n = findNode(t, id);
+        if (!n || n.id === t.id) continue;
+        updateNode(id, { "frame.x": n.frame.x + dx, "frame.y": n.frame.y + dy });
+      }
+    }
+  }, [activeBp, renderedTree, trackCommandVersion, updateNode]);
 
   // --- runtime font injection from layout.fonts ---
   useEffect(() => {
@@ -330,14 +414,68 @@ export function App() {
   const undo = useCallback(() => { clientRef.current?.undo().then(trackCommandVersion).catch(() => {}); }, [trackCommandVersion]);
   const redo = useCallback(() => { clientRef.current?.redo().then(trackCommandVersion).catch(() => {}); }, [trackCommandVersion]);
   const deleteSelected = useCallback(() => {
-    if (!selectedId || selectedId === tree?.id) return;
-    clientRef.current?.deleteNode(selectedId).then((result) => {
+    const ids = selectedIdsRef.current.filter((id) => id !== tree?.id);
+    if (!ids.length) return;
+    const ops = ids.map((id) => ({ method: "node.delete", params: { nodeId: id } }));
+    clientRef.current?.applyOps(ops).then((result) => {
+      setSelectedIds([]);
       setSelectedId(null);
       trackCommandVersion(result);
     }).catch(() => {});
-  }, [selectedId, tree, trackCommandVersion]);
+  }, [tree, trackCommandVersion]);
 
-  // 快捷键:撤销/重做/删除/方向键微调
+  const duplicateSelected = useCallback(() => {
+    const ids = selectedIdsRef.current.filter((id) => id !== tree?.id);
+    if (!ids.length) return;
+    ids.forEach((id) => {
+      clientRef.current?.cloneNode(id).then(trackCommandVersion).catch(() => {});
+    });
+  }, [tree, trackCommandVersion]);
+
+  const reorderSelected = useCallback((action: "front" | "back") => {
+    const ids = selectedIdsRef.current.filter((id) => id !== tree?.id);
+    if (!ids.length) return;
+    ids.forEach((id) => {
+      clientRef.current?.reorderNode(id, { action }).then(trackCommandVersion).catch(() => {});
+    });
+  }, [tree, trackCommandVersion]);
+
+  // ---- P1: 画布内直接编辑文本 ----
+  const startTextEdit = useCallback((node: LFNode) => {
+    if (node.type !== "Text" && node.type !== "RichText") return;
+    setSelectedIds([node.id]);
+    setSelectedId(node.id);
+    setEditingId(node.id);
+  }, []);
+
+  const commitTextEdit = useCallback((nodeId: string, content: string) => {
+    setEditingId(null);
+    const current = renderedTree ? findNode(renderedTree, nodeId) : null;
+    if (!current) return;
+    const oldContent = typeof current.content === "string" ? current.content : "";
+    if (content !== oldContent) updateNode(nodeId, { content });
+  }, [renderedTree, updateNode]);
+
+  const cancelTextEdit = useCallback(() => setEditingId(null), []);
+
+  // ---- P1: 网格参考线 ----
+  const activeGrid = useMemo(
+    () => breakpoints.find((b) => b.id === activeBp)?.grid ?? null,
+    [breakpoints, activeBp],
+  );
+  const toggleGrid = useCallback(() => {
+    if (activeGrid?.visible) {
+      clientRef.current?.gridClear(activeBp).then(trackCommandVersion).catch(() => {});
+    } else {
+      const isDesktop = activeBp === "desktop";
+      clientRef.current?.gridSet(activeBp, {
+        type: "columns", columns: isDesktop ? 12 : 6, gap: 24, margin: isDesktop ? 80 : 16, visible: true,
+      }).then(trackCommandVersion).catch(() => {});
+    }
+  }, [activeGrid, activeBp, trackCommandVersion]);
+
+
+  // 快捷键:撤销/重做/删除/方向键微调/复制/层叠顺序/全选/取消
   useEffect(() => {
     const ARROWS: Record<string, [number, number]> = {
       ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
@@ -345,11 +483,32 @@ export function App() {
     const onKey = (ev: KeyboardEvent) => {
       const tag = (ev.target as HTMLElement)?.tagName;
       const typing = tag === "INPUT" || tag === "TEXTAREA";
-      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "z") {
+      const mod = ev.metaKey || ev.ctrlKey;
+      const key = ev.key.toLowerCase();
+      if (mod && key === "z") {
         ev.preventDefault();
         ev.shiftKey ? redo() : undo();
+      } else if (mod && key === "d") {
+        ev.preventDefault();
+        duplicateSelected();
+      } else if (mod && key === "[") {
+        ev.preventDefault();
+        reorderSelected("back");
+      } else if (mod && key === "]") {
+        ev.preventDefault();
+        reorderSelected("front");
+      } else if (mod && key === "a" && !typing) {
+        ev.preventDefault();
+        const t = renderedTree;
+        if (t) {
+          const topLevel = t.children.map((c) => c.id);
+          if (topLevel.length) selectMany(topLevel);
+        }
       } else if ((ev.key === "Delete" || ev.key === "Backspace") && !typing) {
         deleteSelected();
+      } else if (ev.key === "Escape") {
+        if (editingId) cancelTextEdit();
+        else { setSelectedIds([]); setSelectedId(null); clientRef.current?.command("selection.set", { nodeIds: [] }).catch(() => {}); }
       } else if (ev.key in ARROWS && !typing) {
         ev.preventDefault();
         const [dx, dy] = ARROWS[ev.key];
@@ -358,7 +517,13 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, deleteSelected, nudge]);
+  }, [cancelTextEdit, deleteSelected, duplicateSelected, editingId, nudge, redo, reorderSelected, renderedTree, selectMany, undo]);
+
+  const selectId = useCallback((id: string | null) => {
+    setSelectedIds(id ? [id] : []);
+    setSelectedId(id);
+    setEditingId(null);
+  }, []);
 
   return (
     <div className="app">
@@ -382,13 +547,16 @@ export function App() {
           <span className={"dot " + (connected ? "on" : "off")} />
           {connected ? "画布已连接" : "仅本地"}
         </div>
+        <button className={"tool-btn" + (activeGrid?.visible ? " active" : "")}
+          onClick={toggleGrid} disabled={!connected} title="参考线网格 (columns)">网格</button>
         <button className="tool-btn" onClick={undo} disabled={!connected}>撤销</button>
         <button className="tool-btn" onClick={redo} disabled={!connected}>重做</button>
-        <button className="tool-btn" onClick={deleteSelected} disabled={!selectedId}>删除</button>
+        <button className="tool-btn" onClick={deleteSelected} disabled={!selectedIds.length}>删除</button>
+        <button className="tool-btn" onClick={duplicateSelected} disabled={!selectedIds.length}>复制</button>
       </div>
 
       <div className="main">
-        {tree && <Layers root={tree} selectedId={selectedId} onSelect={(id) => setSelectedId(id)} />}
+        {tree && <Layers root={tree} selectedId={selectedId} onSelect={(id) => selectId(id)} />}
 
         {/* 中央画布 — 占满剩余高度 */}
         <div ref={screenshotHostRef} style={{ flex: 1, display: "flex", minWidth: 0 }}>
@@ -397,16 +565,24 @@ export function App() {
               root={renderedTree}
               collections={collections}
               selectedId={selectedId}
+              selectedIds={selectedIds}
               hoveredId={hoveredId}
               activityNodeIds={activityNodeIds}
               viewRef={viewRef}
-              onSelect={selectNode}
+              editingId={editingId}
+              activeGrid={activeGrid}
+              onSelect={handleCanvasSelect}
+              onToggleSelect={toggleSelect}
+              onSelectMany={selectMany}
               onHover={setHoveredId}
               onNodeDragStart={onNodeDragStart}
               onNodeDragMove={onNodeDragMove}
               onNodeDragCommit={onNodeDragCommit}
               onBackgroundClick={onBackgroundClick}
               onLayoutReport={handleLayoutReport}
+              onStartTextEdit={startTextEdit}
+              onCommitTextEdit={commitTextEdit}
+              onCancelTextEdit={cancelTextEdit}
             />
           )}
         </div>
@@ -430,7 +606,7 @@ export function App() {
               panel: selectedNode ? (
                 <Inspector
                   node={selectedNode}
-                  onUpdate={updateNode}
+                  onUpdate={handleInspectorUpdate}
                   onVariantSet={handleVariantSet}
                   onVariantDefine={handleVariantDefine}
                   onAnimate={handleAnimate}

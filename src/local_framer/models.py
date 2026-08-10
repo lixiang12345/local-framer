@@ -314,6 +314,16 @@ class Variant(BaseModel):
     overrides: dict[str, Any] = Field(default_factory=dict)
 
 
+class GridConfig(BaseModel):
+    """参考线网格 (Framer 风格布局网格) — 渲染在画布背景,辅助对齐。"""
+
+    type: Literal["columns", "rows", "custom"] = "columns"
+    columns: int = 12
+    gap: float = 24
+    margin: float = 80
+    visible: bool = True
+
+
 class Breakpoint(BaseModel):
     """Responsive target with sparse per-node dot-path overrides."""
 
@@ -327,6 +337,8 @@ class Breakpoint(BaseModel):
     isPrimary: bool = False
     isReplica: bool = False
     originalId: Optional[str] = None
+    #: 布局参考线网格 (默认无,由画布 UI 或 agent 开启)
+    grid: Optional[GridConfig] = None
 
 
 class TriggerCondition(BaseModel):
