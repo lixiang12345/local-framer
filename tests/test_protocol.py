@@ -988,3 +988,46 @@ def test_breakpoint_grid_rejects_bad_params(store):
         call(store, "breakpoint.grid.set", {"grid": "nope"})
     with pytest.raises(CommandError, match="断点不存在"):
         call(store, "breakpoint.grid.set", {"breakpointId": "nope", "grid": {"type": "columns", "columns": 6}})
+
+
+# ---------- P2: design.plan / component.auto_propose ----------
+
+def test_design_plan_does_not_mutate_tree(store):
+    before = store.version
+    r = call(store, "design.plan", {
+        "title": "重构导航",
+        "summary": "把导航收进固定容器",
+        "steps": [
+            {"description": "创建容器", "method": "node.create"},
+            "调整间距",
+        ],
+    })
+    assert r["action"] == "plan"
+    assert r["plan"]["title"] == "重构导航"
+    assert len(r["plan"]["steps"]) == 2
+    assert store.version == before
+
+
+def test_design_plan_requires_steps(store):
+    with pytest.raises(CommandError, match="steps"):
+        call(store, "design.plan", {"title": "x", "steps": "nope"})
+
+
+def test_component_auto_propose_finds_similar_groups(store):
+    # 三张结构相同的卡片 → 应被提议为组件
+    for i in range(3):
+        call(store, "node.create", {"type": "Frame", "props": {
+            "name": f"Card {i + 1}",
+            "frame": {"x": i * 140, "y": 0, "width": 120, "height": 160},
+            "layout": {"direction": "vertical", "gap": 8},
+            "style": {"fills": [{"color": "#F4F4F5", "opacity": 1}], "borderRadius": 12},
+        }})
+    result = call(store, "component.auto_propose")
+    proposals = result["proposals"]
+    assert proposals, "应找到至少一组相似兄弟"
+    top = proposals[0]
+    assert top["memberCount"] == 3
+    assert len(top["nodeIds"]) == 3
+    assert top["parentId"] == store.tree.root.id
+    assert top["suggestedName"].startswith("Card")
+    assert len(top["indices"]) == 3

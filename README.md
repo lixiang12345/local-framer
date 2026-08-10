@@ -71,19 +71,21 @@ npm run dev
 
 ### Agent 协议
 
-画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 40 个方法(单一 schema 驱动):
+画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 42 个方法(单一 schema 驱动):
 
 ```
 node.create / node.update / node.delete / node.clone
-component.insert / component.list / component.create
+component.insert / component.list / component.create / component.auto_propose
 variant.set / variant.define / variant.list
-design.animate / design.interaction / design.applyTokens / design.askUser
-icon.list / icon.insert / assets.searchImages / assets.insertImage
-selection.set / selection.get / history.undo / history.redo
-canvas.get_tree / canvas.get_node / canvas.apply_ops / canvas.audit / canvas.getLayout
+design.animate / design.interaction / design.applyTokens / design.askUser / design.plan
 design.brief.get / design.brief.set
+history.undo / history.redo / history.rollback_turn
+node.reorder
+breakpoint.list / breakpoint.set / breakpoint.override.set / breakpoint.grid.set / breakpoint.grid.clear
+canvas.get_tree / canvas.get_node / canvas.apply_ops / canvas.audit / canvas.getLayout / canvas.screenshot / canvas.styles
+icon.list / icon.insert / assets.searchImages / assets.insertImage
+selection.set / selection.get
 cms.collection.list / cms.collection.upsert / cms.item.upsert
-breakpoint.list / breakpoint.set / breakpoint.override.set
 ```
 
 `node.update` 支持**点路径**(如 `"style.text.fontSize": 40`),可任意深度更新嵌套字段。
@@ -141,7 +143,7 @@ breakpoint.list / breakpoint.set / breakpoint.override.set
 三层契约严格一一对应,**schemata 由实现自动生成**,并有测试守卫防止漂移:
 
 - Python `models.py` ↔ TypeScript `types.ts` — 21 个模型字段级一致
-- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 40 方法一致
+- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 42 方法一致
 - `schema/nodes.json` — 由 `NodeTree.model_json_schema()` 生成
 
 重新生成 schema:

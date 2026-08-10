@@ -950,6 +950,106 @@ def _insert_component(store: Store, params: dict) -> dict:
     }
 
 
+@_register("design.plan")
+def _design_plan(store: Store, params: dict) -> dict:
+    """Plan mode: 声明接下来要执行的改动方案 (不修改画布), 等待用户确认。
+
+    服务端会广播方案到面板, 用户接受后 Agent 才继续执行; 拒绝则回滚本轮。
+    """
+    title = params.get("title") or ""
+    summary = params.get("summary") or ""
+    steps = params.get("steps") or []
+    if not isinstance(steps, list):
+        raise CommandError(-32602, "steps 必须是数组")
+    if not title and not summary:
+        raise CommandError(-32602, "请提供 title 或 summary")
+    normalized_steps = []
+    for step in steps:
+        if isinstance(step, dict):
+            normalized_steps.append({
+                "description": str(step.get("description", "")),
+                "method": step.get("method"),
+                "params": step.get("params"),
+            })
+        else:
+            normalized_steps.append({"description": str(step), "method": None, "params": None})
+    return {
+        "action": "plan",
+        "plan": {
+            "title": str(title),
+            "summary": str(summary),
+            "steps": normalized_steps,
+        },
+    }
+
+
+@_register("component.auto_propose")
+def _component_auto_propose(store: Store, params: dict) -> dict:
+    """扫描画布, 找出结构相似、适合提升为组件的兄弟节点组。"""
+    return {"proposals": _similar_sibling_groups(store)}
+
+
+def _similar_sibling_groups(store: Store, min_members: int = 2, max_members: int = 12) -> list[dict]:
+    """启发式: 同级节点中 type + 布局 + 主要样式相同的为一组。"""
+    from collections import defaultdict
+    import re as _re
+
+    def key_of(node: Node) -> tuple:
+        st = node.style
+        text = st.text
+        fills = st.fills[0].color if st.fills else None
+        pad = node.layout.padding
+        return (
+            node.type,
+            node.layout.direction,
+            node.layout.gap,
+            round(node.layout.gridColumns or 0),
+            round(st.borderRadius or 0, 1),
+            fills,
+            text.fontFamily if text else None,
+            round(text.fontSize) if text else None,
+            round(pad.top, 1),
+            round(pad.left, 1),
+        )
+
+    proposals: list[dict] = []
+    seen: set[tuple[str, ...]] = set()
+
+    def walk(node: Node) -> None:
+        buckets: dict[tuple, list[Node]] = defaultdict(list)
+        for child in node.children:
+            if child.type in {"ComponentInstance", "Component", "FixedOverlay", "RelativeOverlay", "Video", "Embed", "FormPlainTextInput", "FormTextArea", "FormSelect"}:
+                continue
+            buckets[key_of(child)].append(child)
+        for bucket in buckets.values():
+            if len(bucket) < min_members or len(bucket) > max_members:
+                continue
+            canonical = tuple(sorted(c.id for c in bucket))
+            if canonical in seen:
+                continue
+            seen.add(canonical)
+            name = bucket[0].name or ""
+            stem = _re.sub(r"[\s\-_]*\d+$", "", name) or bucket[0].type
+            same_text = all(
+                (c.content or "") == (bucket[0].content or "") for c in bucket
+            )
+            proposals.append({
+                "nodeIds": [c.id for c in bucket],
+                "parentId": node.id,
+                "indices": [node.children.index(c) for c in bucket],
+                "type": bucket[0].type,
+                "memberCount": len(bucket),
+                "suggestedName": stem,
+                "notes": "同构节点,适合合并为组件" if same_text else "结构相同、内容不同 — 建议转为带变体/插槽的组件",
+            })
+        for child in node.children:
+            walk(child)
+
+    walk(store.tree.root)
+    proposals.sort(key=lambda p: -p["memberCount"])
+    return proposals[:8]
+
+
 @_register("component.list")
 def _list_components(store: Store, params: dict) -> dict:
     from .components import list_components

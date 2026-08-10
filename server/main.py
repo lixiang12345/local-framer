@@ -189,6 +189,10 @@ class AgentTimeoutError(RuntimeError):
     """A bounded agent operation exceeded its deadline."""
 
 
+class _PlanRejected(Exception):
+    """用户在 Plan mode 中拒绝了方案 — 整个回合终止并回滚。"""
+
+
 class AgentClientDisconnected(AgentTimeoutError):
     """The agent browser disconnected while a turn was in progress."""
 
@@ -416,6 +420,69 @@ async def _send_agent_event(ws: WebSocket, event: str, **data: Any) -> None:
         raise AgentClientDisconnected("浏览器连接发送超时，已停止本轮生成。") from exc
     except (WebSocketDisconnect, RuntimeError) as exc:
         raise AgentClientDisconnected("agent browser disconnected") from exc
+
+
+async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
+    """Plan mode: 广播方案并等待用户接受/拒绝。无画布 UI 连接时自动接受。"""
+    if ws not in _canvas_sockets:
+        # 无画布 UI (测试/脚本场景) → 自动接受,不阻塞生成
+        return
+    await _send_agent_event(ws, "canvas.plan_request", plan=plan)
+    budget = _agent_turn_budget.get()
+    if budget is not None:
+        budget.pause()
+    try:
+        while True:
+            try:
+                raw = await ws.receive_text()
+            except (WebSocketDisconnect, RuntimeError) as exc:
+                raise AgentClientDisconnected("agent browser disconnected") from exc
+            try:
+                reply = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(reply, dict) or reply.get("type") != "plan":
+                continue
+            decision = reply.get("decision")
+            if decision == "accept":
+                return
+            if decision == "reject":
+                raise _PlanRejected(str(reply.get("reason") or "用户拒绝了方案"))
+    finally:
+        if budget is not None:
+            budget.resume()
+
+
+async def _maybe_suggest_component(store: Store, ws: WebSocket) -> None:
+    """回合结束后: 若本轮新建/改动产生了可复用的相似兄弟组, 提示用户转组件。"""
+    baseline = getattr(store, "_turn_baseline", None)
+    changed_ids: set[str] = set()
+    if baseline:
+        def _collect(node):
+            changed_ids.add(node["id"])
+            for child in node.get("children", []):
+                _collect(child)
+        _collect(baseline["root"])
+    from src.local_framer.protocol import _similar_sibling_groups
+    try:
+        proposals = _similar_sibling_groups(store)
+    except Exception:
+        return
+    for proposal in proposals:
+        # 只提示与本轮改动有关的组 (至少两个成员是本轮新建/变更的)
+        touched = [nid for nid in proposal["nodeIds"] if nid not in changed_ids]
+        if len(touched) < len(proposal["nodeIds"]) - 1:
+            continue
+        try:
+            await _send_agent_event(
+                ws,
+                "canvas.component_suggestion",
+                proposal=proposal,
+                note="检测到相似结构,是否合并为可复用组件?",
+            )
+        except AgentClientDisconnected:
+            return
+        return  # 每轮最多提示一次
 
 
 async def _receive_agent_answer(ws: WebSocket) -> str:
@@ -922,6 +989,8 @@ _ACTIVITY_LABELS = {
     "component.insert": "正在插入组件…",
     "design.applyTokens": "正在应用视觉主题…",
     "design.animate": "正在添加动效…",
+    "design.plan": "正在提交设计方案…",
+    "component.auto_propose": "正在扫描可复用组件…",
     "design.interaction": "正在连接交互…",
     "icon.insert": "正在放置图标…",
     "selection.set": "正在更新选择…",
@@ -1137,10 +1206,23 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str) -> None:
     budget_token = _agent_turn_budget.set(budget)
     # 消息级回滚基线:本轮开始前拍快照,失败/不满可回滚
     store.snapshot_turn_baseline()
+    turn_ok = False
     try:
         await _run_agent_turn_inner(store, ws, user_text)
+        turn_ok = True
     except AgentClientDisconnected:
         raise
+    except _PlanRejected as exc:
+        try:
+            store.rollback_turn()
+        except Exception:
+            pass
+        try:
+            await _send_agent_event(
+                ws, "agent.error", text=f"方案已被拒绝,本轮修改已回滚。{exc}"
+            )
+        except Exception:
+            pass
     except asyncio.TimeoutError:
         try:
             await _send_agent_event(
@@ -1161,6 +1243,13 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str) -> None:
             pass
     finally:
         _agent_turn_budget.reset(budget_token)
+
+    # 回合成功收尾后: 自动组件化提议
+    if turn_ok:
+        try:
+            await _maybe_suggest_component(store, ws)
+        except Exception:
+            pass
 
 
 async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str) -> None:
@@ -1349,6 +1438,17 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
                         result=_panel_tool_result(method, result),
                         round=round_number,
                     )
+
+                    # --- design.plan (Plan mode): 广播方案, 等待用户接受/拒绝 ---
+                    if method == "design.plan" and isinstance(result, dict) and result.get("action") == "plan":
+                        plan = result.get("plan", {})
+                        await _receive_plan_decision(ws, plan)
+                        result = {
+                            "action": "plan",
+                            "plan": plan,
+                            "confirmed": True,
+                            "note": "用户已接受该方案,现在按方案步骤继续执行。",
+                        }
 
                     # --- design.askUser ---
                     if isinstance(result, dict) and result.get("action") == "askUser":
@@ -1576,6 +1676,17 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str)
                         result=_panel_tool_result(name, result),
                         round=round_number,
                     )
+                    # --- design.plan (Plan mode): 广播方案, 等待用户接受/拒绝 ---
+                    if name == "design.plan" and isinstance(result, dict) and result.get("action") == "plan":
+                        plan = result.get("plan", {})
+                        await _receive_plan_decision(ws, plan)
+                        result = {
+                            "action": "plan",
+                            "plan": plan,
+                            "confirmed": True,
+                            "note": "用户已接受该方案,现在按方案步骤继续执行。",
+                        }
+
                     # --- design.askUser: 暂停,发事件,等用户回答 ---
                     if isinstance(result, dict) and result.get("action") == "askUser":
                         await _send_agent_event(

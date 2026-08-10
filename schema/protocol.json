@@ -374,6 +374,21 @@
       }
     },
     {
+      "name": "component.auto_propose",
+      "description": "扫描画布中结构相似、适合提升为组件的兄弟节点组 (返回 proposal 列表)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "minMembers": {
+            "type": "integer",
+            "default": 2,
+            "description": "最少成员数"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "component.create",
       "description": "把画布上的节点提升为可复用组件",
       "params": {
@@ -631,6 +646,45 @@
         },
         "required": [
           "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "design.plan",
+      "description": "Plan mode: 提交改动方案 (标题/概述/步骤), 等待用户接受或拒绝后再执行; 拒绝会回滚本轮",
+      "params": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "方案标题"
+          },
+          "summary": {
+            "type": "string",
+            "description": "方案概述 (为什么这么做)"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "method": {
+                  "type": "string"
+                },
+                "params": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "具体步骤列表 (每步: description + 可选 method/params)"
+          }
+        },
+        "required": [
+          "steps"
         ],
         "additionalProperties": false
       }

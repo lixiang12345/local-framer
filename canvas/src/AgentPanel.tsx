@@ -20,10 +20,28 @@ const SUGGESTIONS = [
   "撤销最后一步操作",
 ];
 
-export function AgentPanel({ onActivity, fill }: {
+interface PlanDoc {
+  title: string;
+  summary: string;
+  steps: Array<{ description: string; method?: string | null; params?: Record<string, unknown> | null }>;
+}
+
+interface ComponentProposal {
+  nodeIds: string[];
+  parentId: string;
+  indices: number[];
+  type: string;
+  memberCount: number;
+  suggestedName: string;
+  notes?: string;
+}
+
+export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
   onActivity: (nodeIds: string[], active: boolean) => void;
   /** 填满父容器(用于右侧面板 Tab);默认底部固定高度条 */
   fill?: boolean;
+  /** P2: 把相似节点组转为可复用组件 */
+  onApplySuggestion?: (proposal: ComponentProposal) => Promise<void> | void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([
     { kind: "agent", text: "我是设计 agent,能直接在你的画布上创建和修改设计。描述你要的页面,或者直接说「改哪里、改成什么样」。" },
@@ -32,6 +50,9 @@ export function AgentPanel({ onActivity, fill }: {
   const [busy, setBusy] = useState(false);
   const [askUser, setAskUser] = useState<AskUser | null>(null);
   const [activity, setActivity] = useState<AgentActivity | null>(null);
+  const [plan, setPlan] = useState<PlanDoc | null>(null);
+  const [suggestion, setSuggestion] = useState<ComponentProposal | null>(null);
+  const [suggesting, setSuggesting] = useState(false);
   const [showThinking, setShowThinking] = useState(false);
   const [activePluginId, setActivePluginId] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -67,6 +88,36 @@ export function AgentPanel({ onActivity, fill }: {
     }
     setInput("");
   }, [busy]);
+
+  // ---- P2: Plan mode 决策 ----------------
+  const decidePlan = useCallback((accept: boolean) => {
+    if (!plan) return;
+    setPlan(null);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      setBusy(true);
+      setActivity({ text: accept ? "方案已接受,继续执行…" : "方案被拒绝…", phase: "plan" });
+      wsRef.current.send(JSON.stringify({ type: "plan", decision: accept ? "accept" : "reject" }));
+      if (!accept) setBusy(false);
+    } else {
+      push({ kind: "error", text: "agent 通道已断开,无法确认方案" });
+      setBusy(false);
+    }
+  }, [plan, push]);
+
+  // ---- P2: 组件化建议 ----------------
+  const applySuggestion = useCallback(async () => {
+    if (!suggestion || suggesting) return;
+    setSuggesting(true);
+    try {
+      await onApplySuggestion?.(suggestion);
+      push({ kind: "agent", text: `已将 ${suggestion.memberCount} 个相似元素合并为组件「${suggestion.suggestedName}」,画布中其他同类元素已替换为组件实例。` });
+    } catch {
+      push({ kind: "error", text: "组件化失败,请重试或手动处理。" });
+    } finally {
+      setSuggestion(null);
+      setSuggesting(false);
+    }
+  }, [onApplySuggestion, push, suggesting, suggestion]);
 
   const answerUser = useCallback((answer: string) => {
     // busy 在 askUser 事件到达时已被置 false — 只要求 askUser 存在即可发送
@@ -120,6 +171,15 @@ export function AgentPanel({ onActivity, fill }: {
         onActivity([], false);
         setActivity(null);
         setBusy(false);
+      } else if (d.event === "canvas.plan_request") {
+        // P2: Plan mode — 等待用户接受/拒绝方案
+        setPlan(d.plan as PlanDoc);
+        setBusy(true);
+        setActivity({ text: "等待你确认方案…", phase: "plan" });
+        push({ kind: "agent", text: `📋 方案:${(d.plan as PlanDoc)?.title ?? ""} — 请确认或拒绝。` });
+      } else if (d.event === "canvas.component_suggestion") {
+        setSuggestion(d.proposal as ComponentProposal);
+        push({ kind: "agent", text: `💡 ${(d as { note?: string }).note ?? "检测到相似结构"}` });
       } else if (d.event === "agent.error") {
         onActivity([], false);
         setActivity(null);
@@ -181,6 +241,34 @@ export function AgentPanel({ onActivity, fill }: {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Plan-mode 卡片: 方案待确认 */}
+      {plan && (
+        <div style={{ padding: "10px 12px", borderBottom: "1px solid var(--panel-border)", background: "rgba(96,165,250,0.07)" }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>📋 {plan.title || "改动方案"}</div>
+          {plan.summary && <div style={{ fontSize: 11, color: "var(--text-dim)", marginBottom: 6 }}>{plan.summary}</div>}
+          {plan.steps.length > 0 && (
+            <ol style={{ margin: "0 0 8px", paddingLeft: 18, fontSize: 11, color: "var(--text-dim)", display: "flex", flexDirection: "column", gap: 2 }}>
+              {plan.steps.map((s, i) => <li key={i}>{s.description}</li>)}
+            </ol>
+          )}
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="tool-btn" style={{ fontSize: 11, padding: "4px 12px", background: "#3b82f6", color: "#fff", border: "none" }} onClick={() => decidePlan(true)}>✓ 接受并继续</button>
+            <button className="tool-btn" style={{ fontSize: 11, padding: "4px 12px" }} onClick={() => decidePlan(false)}>✕ 拒绝</button>
+          </div>
+        </div>
+      )}
+
+      {/* 组件化建议卡片 */}
+      {suggestion && (
+        <div style={{ padding: "10px 12px", borderBottom: "1px solid var(--panel-border)", background: "rgba(34,197,94,0.07)" }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>💡 检测到 {suggestion.memberCount} 个相似元素</div>
+          <div style={{ fontSize: 11, color: "var(--text-dim)", marginBottom: 8 }}>{suggestion.notes ?? `结构相同的 ${suggestion.type} 节点,可合并为组件。`}</div>
+          <button className="tool-btn" disabled={suggesting} style={{ fontSize: 11, padding: "4px 12px", background: "#16a34a", color: "#fff", border: "none" }} onClick={applySuggestion}>
+            {suggesting ? "转换中…" : `转为组件「${suggestion.suggestedName}」`}
+          </button>
         </div>
       )}
 

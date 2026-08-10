@@ -95,3 +95,27 @@ def test_command_grid_via_http(client):
     r = client.post("/api/command", json={"method": "breakpoint.grid.clear", "params": {}})
     assert r.json()["ok"] is True
     assert next(b for b in get_store().tree.breakpoints if b.id == "desktop").grid is None
+
+
+def test_command_plan_via_http(client):
+    r = client.post("/api/command", json={"method": "design.plan", "params": {
+        "title": "测试方案",
+        "steps": [{"description": "第一步", "method": "node.create"}],
+    }})
+    assert r.json()["ok"] is True
+    assert r.json()["result"]["action"] == "plan"
+    assert r.json()["result"]["plan"]["steps"][0]["method"] == "node.create"
+
+
+def test_command_auto_propose_via_http(client):
+    store = get_store()
+    for i in range(2):
+        r = client.post("/api/command", json={"method": "node.create", "params": {
+            "type": "Frame",
+            "props": {"name": f"Tile {i}", "frame": {"x": i * 100, "y": 0, "width": 90, "height": 90},
+                      "style": {"fills": [{"color": "#E4E4E7", "opacity": 1}]}},
+        }})
+        assert r.json()["ok"] is True
+    r = client.post("/api/command", json={"method": "component.auto_propose"})
+    assert r.json()["ok"] is True
+    assert any(p["memberCount"] >= 2 for p in r.json()["result"]["proposals"])

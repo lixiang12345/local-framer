@@ -370,6 +370,27 @@ export function App() {
   const handleActivity = useCallback((nodeIds: string[], active: boolean) => {
     setActivityNodeIds(active ? nodeIds : []);
   }, []);
+
+  // ---- P2: 自动组件化 — 前端编排: create 提升首个, 其余兄弟替换为实例(倒序保序)
+  const applyComponentSuggestion = useCallback(async (proposal: {
+    nodeIds: string[]; parentId: string; indices: number[]; suggestedName: string;
+  }) => {
+    const client = clientRef.current;
+    if (!client) return;
+    const ids = proposal.nodeIds;
+    const cid = proposal.suggestedName || "converted";
+    await client.command("component.create", { nodeId: ids[0], componentId: cid });
+    for (let i = ids.length - 1; i >= 1; i -= 1) {
+      const inserted = await client.command("component.insert", {
+        componentId: cid, parentId: proposal.parentId,
+      }) as { nodeId?: string };
+      if (inserted.nodeId) {
+        await client.reorderNode(inserted.nodeId, { index: proposal.indices[i] });
+      }
+      await client.deleteNode(ids[i]);
+    }
+    refreshTree().catch(() => undefined);
+  }, [refreshTree]);
   const handleScreenshotRequest = useCallback(async (ev: ServerEvent) => {
     const requestId = ev.id as string | undefined;
     const nodeId = (ev.nodeId as string | null) ?? null;
@@ -597,6 +618,7 @@ export function App() {
               panel: (
                 <AgentPanel fill
                   onActivity={handleActivity}
+                  onApplySuggestion={applyComponentSuggestion}
                 />
               ),
             },

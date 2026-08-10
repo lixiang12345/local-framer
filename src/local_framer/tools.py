@@ -267,6 +267,33 @@ PARAM_SCHEMAS: dict[str, dict] = {
         },
         "required": ["componentId"], "additionalProperties": False,
     },
+    "design.plan": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "方案标题"},
+            "summary": {"type": "string", "description": "方案概述 (为什么这么做)"},
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "description": {"type": "string"},
+                        "method": {"type": "string"},
+                        "params": {"type": "object"},
+                    },
+                },
+                "description": "具体步骤列表 (每步: description + 可选 method/params)",
+            },
+        },
+        "required": ["steps"], "additionalProperties": False,
+    },
+    "component.auto_propose": {
+        "type": "object",
+        "properties": {
+            "minMembers": {"type": "integer", "default": 2, "description": "最少成员数"},
+        },
+        "additionalProperties": False,
+    },
     "component.list": {"type": "object", "properties": {}, "additionalProperties": False},
     "component.create": {
         "type": "object",
@@ -429,6 +456,8 @@ _DESCRIPTIONS = {
     "cms.collection.upsert": "创建或更新 CMS collection 与变量契约",
     "cms.item.upsert": "按 variable id 创建或更新 CMS item",
     "component.insert": "从组件库插入可参数化结构 recipe,并在一次操作中应用内容 slots 与项目语义 tokens",
+    "design.plan": "Plan mode: 提交改动方案 (标题/概述/步骤), 等待用户接受或拒绝后再执行; 拒绝会回滚本轮",
+    "component.auto_propose": "扫描画布中结构相似、适合提升为组件的兄弟节点组 (返回 proposal 列表)",
     "component.list": "列出可用组件",
     "component.create": "把画布上的节点提升为可复用组件",
     "variant.list": "列出节点的变体与当前选中",
@@ -483,6 +512,7 @@ SYSTEM_PROMPT = """You are a senior product designer and design-system engineer.
 
 1. Read the injected PROJECT DESIGN BRIEF and CURRENT CANVAS before the first write. Do not call canvas.get_tree unless the outline is insufficient.
 2. State one short Design Read: page kind, audience, aesthetic family, theme, type direction, image strategy, and desktop/mobile composition.
+   For complex, destructive, or multi-section changes, first call design.plan and wait for the user's confirmation before writing. Plan mode exists to avoid wasted work; use it when the change touches structure rather than polish.
 3. Compile a project-specific Design Contract before building. Lock semantic colors, type roles, shape rule, spacing rhythm, image treatment, layout families, and responsive changes. Explicit brief values override every generic fallback.
 4. Build one complete visual system, not isolated attractive blocks. On an empty canvas,
    prefer one or two canvas.apply_ops calls that create the full page skeleton with
@@ -493,6 +523,7 @@ SYSTEM_PROMPT = """You are a senior product designer and design-system engineer.
 5. After major groups, inspect changed nodes and canvas.getLayout. Before finishing, call canvas.audit. A result with status=incomplete is a failure, even when score is absent or high. Fix all errors and brief-relevant warnings.
 6. Visually verify: call canvas.screenshot (whole page) and re-screenshot individual sections that look risky. If the pixels show misalignment, overflow, or hierarchy problems, fix them with apply_ops. End with a screenshot you are satisfied with.
 7. If the result looks wrong despite correct audit/layout, you may call history.rollback_turn to discard this entire turn's changes and start over.
+8. When you notice repeated similar sibling blocks (cards, list rows, pricing tiers), call component.auto_propose to check for reusable groups, then convert the strongest group to a component instead of leaving duplicated structure.
 6. Never delete and recreate working content just to restyle it. Update it in place.
 
 ## DESIGN JUDGMENT
@@ -569,6 +600,8 @@ icon.insert — Insert Lucide SVG icon. icon.list first to see available icons.
 design.interaction — Add hover/tap effect: scale, shift, opacity, glow.
 component.insert — Insert a reusable recipe. Call component.list for the current catalog and descriptions.
 component.list — List available components.
+design.plan — Plan mode: submit your change plan (title, summary, step list) and wait for the user to accept or reject. Call it BEFORE mutating when the change is complex or risky.
+component.auto_propose — Scan the canvas for structurally similar sibling groups that should become a reusable component.
 design.animate — Entrance animation: fade, slide, scale, rotate.
 design.applyTokens — Global color remap. ONLY for theme changes.
 design.brief.get — Read the persistent project brief before making visual decisions.
