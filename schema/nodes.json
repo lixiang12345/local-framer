@@ -1,0 +1,1228 @@
+{
+  "$defs": {
+    "Animation": {
+      "description": "入场动画 — 对应 Framer 的 animate 基础能力。\n\ntype: fade | slide | scale | rotate\neasing: CSS ease/spring/cubic-bezier\nloop: true = infinite loop (ping-pong by default)\nspring 模式: easing=\"spring\", springTension/springFriction/springMass 控制效果",
+      "properties": {
+        "type": {
+          "default": "fade",
+          "enum": [
+            "fade",
+            "slide",
+            "scale",
+            "rotate"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "duration": {
+          "default": 0.3,
+          "title": "Duration",
+          "type": "number"
+        },
+        "delay": {
+          "default": 0.0,
+          "title": "Delay",
+          "type": "number"
+        },
+        "easing": {
+          "default": "ease",
+          "title": "Easing",
+          "type": "string"
+        },
+        "springTension": {
+          "default": 170.0,
+          "title": "Springtension",
+          "type": "number"
+        },
+        "springFriction": {
+          "default": 26.0,
+          "title": "Springfriction",
+          "type": "number"
+        },
+        "springMass": {
+          "default": 1.0,
+          "title": "Springmass",
+          "type": "number"
+        },
+        "loop": {
+          "default": false,
+          "title": "Loop",
+          "type": "boolean"
+        },
+        "scrollTrigger": {
+          "default": false,
+          "title": "Scrolltrigger",
+          "type": "boolean"
+        },
+        "scrollOffset": {
+          "default": 0.0,
+          "title": "Scrolloffset",
+          "type": "number"
+        }
+      },
+      "title": "Animation",
+      "type": "object"
+    },
+    "BorderStyles": {
+      "description": "四条边独立边框 style (solid/dashed/dotted)。",
+      "properties": {
+        "top": {
+          "default": "solid",
+          "title": "Top",
+          "type": "string"
+        },
+        "right": {
+          "default": "solid",
+          "title": "Right",
+          "type": "string"
+        },
+        "bottom": {
+          "default": "solid",
+          "title": "Bottom",
+          "type": "string"
+        },
+        "left": {
+          "default": "solid",
+          "title": "Left",
+          "type": "string"
+        }
+      },
+      "title": "BorderStyles",
+      "type": "object"
+    },
+    "Breakpoint": {
+      "description": "响应式断点 (挂在根节点):切换时把整棵树缩放到目标宽度。",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "width": {
+          "title": "Width",
+          "type": "number"
+        },
+        "unit": {
+          "default": "px",
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "width"
+      ],
+      "title": "Breakpoint",
+      "type": "object"
+    },
+    "CSSFilters": {
+      "description": "CSS filter effects beyond blur. All values in px or %. 0 = disabled.",
+      "properties": {
+        "blur": {
+          "default": 0.0,
+          "title": "Blur",
+          "type": "number"
+        },
+        "brightness": {
+          "default": 100.0,
+          "title": "Brightness",
+          "type": "number"
+        },
+        "contrast": {
+          "default": 100.0,
+          "title": "Contrast",
+          "type": "number"
+        },
+        "grayscale": {
+          "default": 0.0,
+          "title": "Grayscale",
+          "type": "number"
+        },
+        "hueRotate": {
+          "default": 0.0,
+          "title": "Huerotate",
+          "type": "number"
+        },
+        "invert": {
+          "default": 0.0,
+          "title": "Invert",
+          "type": "number"
+        },
+        "saturate": {
+          "default": 100.0,
+          "title": "Saturate",
+          "type": "number"
+        },
+        "sepia": {
+          "default": 0.0,
+          "title": "Sepia",
+          "type": "number"
+        }
+      },
+      "title": "CSSFilters",
+      "type": "object"
+    },
+    "CodeOverride": {
+      "description": "节点上的代码覆盖集合 — 事件绑定点。\n\n每个节点可有多组 trigger,事件发生时顺序求值。\nstate 是节点内存状态,可通过 trigger 修改。",
+      "properties": {
+        "state": {
+          "additionalProperties": true,
+          "title": "State",
+          "type": "object"
+        },
+        "triggers": {
+          "items": {
+            "$ref": "#/$defs/TriggerCondition"
+          },
+          "title": "Triggers",
+          "type": "array"
+        }
+      },
+      "title": "CodeOverride",
+      "type": "object"
+    },
+    "Constraints": {
+      "description": "节点在其父布局中的伸缩规则 (对应 Figma layoutGrow/layoutAlign)。",
+      "properties": {
+        "grow": {
+          "default": false,
+          "title": "Grow",
+          "type": "boolean"
+        },
+        "stretch": {
+          "default": false,
+          "title": "Stretch",
+          "type": "boolean"
+        }
+      },
+      "title": "Constraints",
+      "type": "object"
+    },
+    "Corners": {
+      "description": "四角独立圆角。值为 0 时跳过渲染。",
+      "properties": {
+        "tl": {
+          "default": 0.0,
+          "title": "Tl",
+          "type": "number"
+        },
+        "tr": {
+          "default": 0.0,
+          "title": "Tr",
+          "type": "number"
+        },
+        "br": {
+          "default": 0.0,
+          "title": "Br",
+          "type": "number"
+        },
+        "bl": {
+          "default": 0.0,
+          "title": "Bl",
+          "type": "number"
+        }
+      },
+      "title": "Corners",
+      "type": "object"
+    },
+    "Fill": {
+      "description": "单层 fill — 支持纯色/渐变/gradient 对象。",
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "opacity": {
+          "default": 1.0,
+          "title": "Opacity",
+          "type": "number"
+        },
+        "gradient": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Gradient"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "Fill",
+      "type": "object"
+    },
+    "Gradient": {
+      "description": "结构化渐变定义 — 替代裸字符串。",
+      "properties": {
+        "type": {
+          "default": "linear",
+          "enum": [
+            "linear",
+            "radial",
+            "conic"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "stops": {
+          "items": {
+            "$ref": "#/$defs/GradientStop"
+          },
+          "title": "Stops",
+          "type": "array"
+        },
+        "angle": {
+          "default": 90.0,
+          "title": "Angle",
+          "type": "number"
+        },
+        "shape": {
+          "default": "ellipse",
+          "title": "Shape",
+          "type": "string"
+        },
+        "position": {
+          "default": "center",
+          "title": "Position",
+          "type": "string"
+        },
+        "scale": {
+          "default": 100.0,
+          "title": "Scale",
+          "type": "number"
+        }
+      },
+      "title": "Gradient",
+      "type": "object"
+    },
+    "GradientStop": {
+      "description": "单个渐变 stop — 颜色 + 位置（0-100%）。",
+      "properties": {
+        "color": {
+          "default": "transparent",
+          "title": "Color",
+          "type": "string"
+        },
+        "position": {
+          "default": 0.0,
+          "title": "Position",
+          "type": "number"
+        }
+      },
+      "title": "GradientStop",
+      "type": "object"
+    },
+    "Interaction": {
+      "description": "交互行为 — hover/tap 效果,渲染器自动绑定 CSS 伪类或事件。\n\ntype: shift — 位移; scale — 缩放; opacity — 透明度变化; glow — 发光\neasing: CSS ease/spring/cubic-bezier",
+      "properties": {
+        "type": {
+          "default": "scale",
+          "enum": [
+            "shift",
+            "scale",
+            "opacity",
+            "glow"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "value": {
+          "default": 1.02,
+          "title": "Value",
+          "type": "number"
+        },
+        "duration": {
+          "default": 0.2,
+          "title": "Duration",
+          "type": "number"
+        },
+        "delay": {
+          "default": 0.0,
+          "title": "Delay",
+          "type": "number"
+        },
+        "easing": {
+          "default": "ease",
+          "title": "Easing",
+          "type": "string"
+        },
+        "springTension": {
+          "default": 170.0,
+          "title": "Springtension",
+          "type": "number"
+        },
+        "springFriction": {
+          "default": 26.0,
+          "title": "Springfriction",
+          "type": "number"
+        },
+        "springMass": {
+          "default": 1.0,
+          "title": "Springmass",
+          "type": "number"
+        }
+      },
+      "title": "Interaction",
+      "type": "object"
+    },
+    "Layout": {
+      "description": "自动布局,对应 Framer 的 auto-layout / Flexbox + Grid 子集。\n\ndirection=none 时节点绝对定位;否则子节点沿主轴排布,\n由渲染器递归计算布局。\nposition 控制 CSS position 属性 (absolute / fixed / sticky)。",
+      "properties": {
+        "direction": {
+          "default": "none",
+          "enum": [
+            "horizontal",
+            "vertical",
+            "grid",
+            "none"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "gap": {
+          "default": 0,
+          "title": "Gap",
+          "type": "integer"
+        },
+        "padding": {
+          "$ref": "#/$defs/Padding"
+        },
+        "margin": {
+          "$ref": "#/$defs/Padding"
+        },
+        "align": {
+          "default": "start",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "stretch"
+          ],
+          "title": "Align",
+          "type": "string"
+        },
+        "justify": {
+          "default": "start",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "space-between",
+            "space-around",
+            "space-evenly"
+          ],
+          "title": "Justify",
+          "type": "string"
+        },
+        "wrap": {
+          "default": false,
+          "title": "Wrap",
+          "type": "boolean"
+        },
+        "position": {
+          "default": "relative",
+          "title": "Position",
+          "type": "string"
+        },
+        "aspectRatio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Aspectratio"
+        },
+        "scrollBehavior": {
+          "default": "none",
+          "title": "Scrollbehavior",
+          "type": "string"
+        },
+        "fonts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Fonts",
+          "type": "array"
+        },
+        "gridColumns": {
+          "default": 0,
+          "title": "Gridcolumns",
+          "type": "integer"
+        },
+        "gridRowGap": {
+          "default": 0,
+          "title": "Gridrowgap",
+          "type": "integer"
+        },
+        "gridColumnGap": {
+          "default": 0,
+          "title": "Gridcolumngap",
+          "type": "integer"
+        },
+        "gridItemSpan": {
+          "default": 1,
+          "title": "Griditemspan",
+          "type": "integer"
+        }
+      },
+      "title": "Layout",
+      "type": "object"
+    },
+    "Node": {
+      "description": "画布节点。一个节点 = 一个设计原语。",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "Frame",
+            "Stack",
+            "Text",
+            "Image",
+            "Vector",
+            "Component",
+            "Icon"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "default": "Frame",
+          "title": "Name",
+          "type": "string"
+        },
+        "frame": {
+          "$ref": "#/$defs/Rect"
+        },
+        "layout": {
+          "$ref": "#/$defs/Layout"
+        },
+        "style": {
+          "$ref": "#/$defs/Style"
+        },
+        "constraints": {
+          "$ref": "#/$defs/Constraints"
+        },
+        "content": {
+          "default": "",
+          "title": "Content",
+          "type": "string"
+        },
+        "fontVariationSettings": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Fontvariationsettings",
+          "type": "object"
+        },
+        "src": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Src"
+        },
+        "componentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Componentid"
+        },
+        "componentOverrides": {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Componentoverrides",
+          "type": "object"
+        },
+        "variant": {
+          "default": "default",
+          "title": "Variant",
+          "type": "string"
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/$defs/Variant"
+          },
+          "title": "Variants",
+          "type": "array"
+        },
+        "animation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Animation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "interaction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Interaction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "codeOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodeOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/Node"
+          },
+          "title": "Children",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "title": "Node",
+      "type": "object"
+    },
+    "Padding": {
+      "properties": {
+        "top": {
+          "default": 0,
+          "title": "Top",
+          "type": "integer"
+        },
+        "right": {
+          "default": 0,
+          "title": "Right",
+          "type": "integer"
+        },
+        "bottom": {
+          "default": 0,
+          "title": "Bottom",
+          "type": "integer"
+        },
+        "left": {
+          "default": 0,
+          "title": "Left",
+          "type": "integer"
+        }
+      },
+      "title": "Padding",
+      "type": "object"
+    },
+    "Rect": {
+      "description": "节点在画布坐标系的包围盒。",
+      "properties": {
+        "x": {
+          "default": 0.0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "default": 0.0,
+          "title": "Y",
+          "type": "number"
+        },
+        "width": {
+          "default": 1440.0,
+          "title": "Width",
+          "type": "number"
+        },
+        "height": {
+          "default": 900.0,
+          "title": "Height",
+          "type": "number"
+        },
+        "minWidth": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minwidth"
+        },
+        "maxWidth": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxwidth"
+        },
+        "minHeight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minheight"
+        },
+        "maxHeight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxheight"
+        },
+        "widthUnit": {
+          "default": "px",
+          "title": "Widthunit",
+          "type": "string"
+        },
+        "heightUnit": {
+          "default": "px",
+          "title": "Heightunit",
+          "type": "string"
+        }
+      },
+      "title": "Rect",
+      "type": "object"
+    },
+    "SideBorders": {
+      "description": "四条边独立边框 color+width+style。",
+      "properties": {
+        "top": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Top"
+        },
+        "right": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Right"
+        },
+        "bottom": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bottom"
+        },
+        "left": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Left"
+        }
+      },
+      "title": "SideBorders",
+      "type": "object"
+    },
+    "Style": {
+      "properties": {
+        "fills": {
+          "items": {
+            "$ref": "#/$defs/Fill"
+          },
+          "title": "Fills",
+          "type": "array"
+        },
+        "fillOpacity": {
+          "default": 1.0,
+          "title": "Fillopacity",
+          "type": "number"
+        },
+        "borderColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bordercolor"
+        },
+        "borderWidth": {
+          "default": 0,
+          "title": "Borderwidth",
+          "type": "integer"
+        },
+        "borderSides": {
+          "$ref": "#/$defs/SideBorders"
+        },
+        "borderWidths": {
+          "$ref": "#/$defs/Corners"
+        },
+        "borderRadius": {
+          "default": 0.0,
+          "title": "Borderradius",
+          "type": "number"
+        },
+        "corners": {
+          "$ref": "#/$defs/Corners"
+        },
+        "opacity": {
+          "default": 1.0,
+          "title": "Opacity",
+          "type": "number"
+        },
+        "shadow": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shadow"
+        },
+        "shadows": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Shadows",
+          "type": "array"
+        },
+        "textShadow": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textshadow"
+        },
+        "backdropBlur": {
+          "default": 0.0,
+          "title": "Backdropblur",
+          "type": "number"
+        },
+        "layerBlur": {
+          "default": 0.0,
+          "title": "Layerblur",
+          "type": "number"
+        },
+        "blendMode": {
+          "default": "normal",
+          "title": "Blendmode",
+          "type": "string"
+        },
+        "zIndex": {
+          "default": 0,
+          "title": "Zindex",
+          "type": "integer"
+        },
+        "clipPath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clippath"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cursor"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextStyle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "overflow": {
+          "default": "visible",
+          "title": "Overflow",
+          "type": "string"
+        },
+        "overflowX": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Overflowx"
+        },
+        "overflowY": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Overflowy"
+        },
+        "filters": {
+          "$ref": "#/$defs/CSSFilters"
+        },
+        "borderStyles": {
+          "$ref": "#/$defs/BorderStyles"
+        },
+        "transform3D": {
+          "$ref": "#/$defs/Transform3D"
+        }
+      },
+      "title": "Style",
+      "type": "object"
+    },
+    "TextStyle": {
+      "properties": {
+        "fontFamily": {
+          "default": "Inter",
+          "title": "Fontfamily",
+          "type": "string"
+        },
+        "fontSize": {
+          "default": 16.0,
+          "title": "Fontsize",
+          "type": "number"
+        },
+        "fontWeight": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": 400,
+          "title": "Fontweight"
+        },
+        "lineHeight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lineheight"
+        },
+        "letterSpacing": {
+          "default": 0.0,
+          "title": "Letterspacing",
+          "type": "number"
+        },
+        "color": {
+          "default": "#111111",
+          "title": "Color",
+          "type": "string"
+        },
+        "textAlign": {
+          "default": "left",
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ],
+          "title": "Textalign",
+          "type": "string"
+        },
+        "textStroke": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textstroke"
+        },
+        "textStrokeWidth": {
+          "default": 0.0,
+          "title": "Textstrokewidth",
+          "type": "number"
+        },
+        "textDecoration": {
+          "default": "none",
+          "title": "Textdecoration",
+          "type": "string"
+        },
+        "textDecorationColor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textdecorationcolor"
+        },
+        "textDecorationStyle": {
+          "default": "solid",
+          "title": "Textdecorationstyle",
+          "type": "string"
+        },
+        "textDecorationThickness": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Textdecorationthickness"
+        },
+        "textTransform": {
+          "default": "none",
+          "title": "Texttransform",
+          "type": "string"
+        }
+      },
+      "title": "TextStyle",
+      "type": "object"
+    },
+    "Transform3D": {
+      "description": "CSS 3D transform — rotateX/Y/Z, perspective, translateZ.",
+      "properties": {
+        "rotateX": {
+          "default": 0.0,
+          "title": "Rotatex",
+          "type": "number"
+        },
+        "rotateY": {
+          "default": 0.0,
+          "title": "Rotatey",
+          "type": "number"
+        },
+        "rotateZ": {
+          "default": 0.0,
+          "title": "Rotatez",
+          "type": "number"
+        },
+        "perspective": {
+          "default": 0.0,
+          "title": "Perspective",
+          "type": "number"
+        },
+        "translateZ": {
+          "default": 0.0,
+          "title": "Translatez",
+          "type": "number"
+        }
+      },
+      "title": "Transform3D",
+      "type": "object"
+    },
+    "TriggerCondition": {
+      "description": "条件触发 — 对应 Framer Code Override 的事件+状态逻辑。",
+      "properties": {
+        "event": {
+          "default": "click",
+          "enum": [
+            "click",
+            "hover",
+            "hoverEnd",
+            "scrollIn",
+            "scrollOut"
+          ],
+          "title": "Event",
+          "type": "string"
+        },
+        "fieldPath": {
+          "default": "",
+          "title": "Fieldpath",
+          "type": "string"
+        },
+        "compare": {
+          "default": "==",
+          "title": "Compare",
+          "type": "string"
+        },
+        "value": {
+          "default": true,
+          "title": "Value"
+        },
+        "targetId": {
+          "default": "",
+          "title": "Targetid",
+          "type": "string"
+        },
+        "targetProps": {
+          "additionalProperties": true,
+          "title": "Targetprops",
+          "type": "object"
+        },
+        "elseProps": {
+          "additionalProperties": true,
+          "title": "Elseprops",
+          "type": "object"
+        },
+        "transition": {
+          "default": "",
+          "title": "Transition",
+          "type": "string"
+        }
+      },
+      "title": "TriggerCondition",
+      "type": "object"
+    },
+    "Variant": {
+      "description": "节点变体:一组局部属性覆盖,可切换生效 (对应 Framer variants)。\n\noverrides 使用与 node.update 相同的点路径语义,\n如 {\"style.fill\": \"#FFFFFF\", \"frame.width\": 180, \"layout.gap\": 16}。\n保持空覆盖的变体 = 状态开关 (如 hover/active 切换)。",
+      "properties": {
+        "id": {
+          "default": "default",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "default": "Default",
+          "title": "Name",
+          "type": "string"
+        },
+        "overrides": {
+          "additionalProperties": true,
+          "title": "Overrides",
+          "type": "object"
+        }
+      },
+      "title": "Variant",
+      "type": "object"
+    }
+  },
+  "description": "画布完整状态:一棵根节点树。root 是一个 Frame。",
+  "properties": {
+    "root": {
+      "$ref": "#/$defs/Node"
+    },
+    "version": {
+      "default": 0,
+      "title": "Version",
+      "type": "integer"
+    },
+    "breakpoints": {
+      "items": {
+        "$ref": "#/$defs/Breakpoint"
+      },
+      "title": "Breakpoints",
+      "type": "array"
+    },
+    "activeBreakpoint": {
+      "default": "desktop",
+      "title": "Activebreakpoint",
+      "type": "string"
+    }
+  },
+  "required": [
+    "root"
+  ],
+  "title": "NodeTree",
+  "type": "object"
+}

@@ -1,0 +1,549 @@
+{
+  "title": "LocalFramerAgentProtocol",
+  "version": "0.1.0",
+  "transport": "json-rpc 2.0 over WebSocket",
+  "description": "画布与 agent 之间的统一协议。方法 = 命令,通知 = 事件。",
+  "events": {
+    "tree.snapshot": "节点树整树快照广播 {root, version}",
+    "agent.text": "agent 流式文本 {text}",
+    "agent.thinking": "agent 思考流 {text}",
+    "agent.activity": "agent 正在执行的方法 {method, nodeIds, hint}",
+    "agent.tool": "agent 工具调用 {method, params, result}",
+    "agent.askUser": "agent 暂停等待用户回答 {question, options}",
+    "agent.done": "agent 本轮结束 {text, version}",
+    "agent.error": "agent 错误 {text}"
+  },
+  "methods": [
+    {
+      "name": "assets.insertImage",
+      "description": "插入图片节点",
+      "params": {
+        "type": "object",
+        "properties": {
+          "parentId": {
+            "type": "string"
+          },
+          "dataUrl": {
+            "type": "string",
+            "description": "图片 data URL 或 https URL"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "dataUrl"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "breakpoint.list",
+      "description": "列出响应式断点",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "breakpoint.set",
+      "description": "切换响应式断点",
+      "params": {
+        "type": "object",
+        "properties": {
+          "breakpointId": {
+            "type": "string",
+            "description": "desktop | tablet | mobile"
+          }
+        },
+        "required": [
+          "breakpointId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "canvas.get_node",
+      "description": "读取单个节点",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "description": "节点 id"
+          }
+        },
+        "required": [
+          "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "canvas.get_tree",
+      "description": "读取画布当前完整节点树",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "component.create",
+      "description": "把画布上的节点提升为可复用组件",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "description": "要提升为组件的节点 id (含其子树)"
+          },
+          "componentId": {
+            "type": "string",
+            "description": "组件库 id,缺省取节点名 (小写, 空格→/)"
+          },
+          "meta": {
+            "type": "object",
+            "description": "可选:{description}"
+          }
+        },
+        "required": [
+          "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "component.insert",
+      "description": "从设计系统组件库插入组件实例",
+      "params": {
+        "type": "object",
+        "properties": {
+          "componentId": {
+            "type": "string",
+            "description": "组件库 id: button/primary, button/secondary, card, navbar"
+          },
+          "parentId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "componentId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "component.list",
+      "description": "列出可用组件",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "design.animate",
+      "description": "给节点添加入场动画",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "fade",
+              "slide",
+              "scale",
+              "rotate"
+            ]
+          },
+          "duration": {
+            "type": "number",
+            "description": "秒,如 0.3"
+          },
+          "delay": {
+            "type": "number",
+            "description": "秒,如 0.1"
+          },
+          "easing": {
+            "type": "string",
+            "description": "ease | ease-in | ease-out | ease-in-out | linear | spring | cubic-bezier(n,n,n,n)"
+          },
+          "loop": {
+            "type": "boolean",
+            "description": "true=infinite ping-pong loop"
+          },
+          "scrollTrigger": {
+            "type": "boolean",
+            "description": "true=滚动触发入场"
+          },
+          "scrollOffset": {
+            "type": "number",
+            "description": "滚动触发偏移 px,提前触发"
+          },
+          "springTension": {
+            "type": "number",
+            "description": "仅 easing=spring, 默认 170"
+          },
+          "springFriction": {
+            "type": "number",
+            "description": "仅 easing=spring, 默认 26"
+          },
+          "springMass": {
+            "type": "number",
+            "description": "仅 easing=spring, 默认 1"
+          }
+        },
+        "required": [
+          "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "design.applyTokens",
+      "description": "应用设计 tokens (全局换色 / 记录色板)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "colors": {
+            "type": "object",
+            "description": "全局换色映射 {旧色: 新色},如 {'#0A0A0A': '#FFFFFF'}"
+          },
+          "palette": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "记录设计系统色板"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "design.askUser",
+      "description": "暂停并询问用户问题 (用于需要确认的关键决策)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "Question to ask the user. Be specific and concise."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Short option labels (2-4). The user picks one."
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "design.interaction",
+      "description": "给节点添加 hover/tap 交互效果 (scale/shift/opacity/glow)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "description": "要添加交互的节点 id"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "shift",
+              "scale",
+              "opacity",
+              "glow"
+            ],
+            "description": "交互类型: scale=缩放, opacity=透明度变化, shift=位移上浮, glow=发光"
+          },
+          "value": {
+            "type": "number",
+            "description": "强度: scale 用 1.02–1.05, opacity 用 0.8–0.9, shift 用 2–4(px 上浮), glow 用 0.3–0.6"
+          },
+          "duration": {
+            "type": "number",
+            "description": "过渡时长(秒), 0.15–0.3"
+          },
+          "delay": {
+            "type": "number",
+            "description": "过渡延迟(秒), 如 0.1"
+          },
+          "easing": {
+            "type": "string",
+            "description": "ease | ease-in | ease-out | ease-in-out | spring | cubic-bezier(n,n,n,n)"
+          },
+          "springTension": {
+            "type": "number",
+            "description": "仅 easing=spring, 默认 170"
+          },
+          "springFriction": {
+            "type": "number",
+            "description": "仅 easing=spring, 默认 26"
+          },
+          "springMass": {
+            "type": "number",
+            "description": "仅 easing=spring, 默认 1"
+          }
+        },
+        "required": [
+          "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "history.redo",
+      "description": "重做",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "history.undo",
+      "description": "撤销上一步",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "icon.insert",
+      "description": "插入图标节点 (Lucide SVG 图标). 先用 icon.list 查可用图标名. 常见: search, arrow-right, check, x, menu, mail, star, zap, shield, chart-bar, user, play, download, link, info, plus, external-link",
+      "params": {
+        "type": "object",
+        "properties": {
+          "iconName": {
+            "type": "string",
+            "description": "图标名称。先用 icon.list 查可用列表。Lucide 集,58 个常用图标。"
+          },
+          "parentId": {
+            "type": "string",
+            "description": "父节点 id"
+          },
+          "color": {
+            "type": "string",
+            "description": "图标颜色,十六进制如 #FFFFFF。缺省继承父级文字色。"
+          },
+          "size": {
+            "type": "number",
+            "description": "图标尺寸 (px),缺省 24。设为文字字号的 1.2–1.5 倍。"
+          }
+        },
+        "required": [
+          "iconName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "icon.list",
+      "description": "列出所有可用图标名称 (Lucide 图标集, 58 个常用图标)",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "node.clone",
+      "description": "复制节点",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": "string",
+            "description": "缺省复制到原父节点"
+          }
+        },
+        "required": [
+          "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "node.create",
+      "description": "创建节点并挂到父节点",
+      "params": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "Frame",
+              "Stack",
+              "Text",
+              "Image",
+              "Vector",
+              "Component",
+              "Icon"
+            ],
+            "description": "节点类型。Stack=自动布局容器, Text=文本, Frame=普通容器/矩形, Image=图片, Vector=矢量, Component=组件实例, Icon=图标"
+          },
+          "parentId": {
+            "type": "string",
+            "description": "父节点 id,缺省为根节点"
+          },
+          "props": {
+            "type": "object",
+            "description": "节点属性。关键字段: name(str), frame{x,y,width,height}, layout{direction: horizontal|vertical|grid|none, gap, padding{top,right,bottom,left}, margin{top,right,bottom,left}, position: relative|absolute|fixed|sticky, aspectRatio: float (e.g. 1.778 for 16/9), scrollBehavior: none|parallax|reveal, align: start|center|end|stretch, justify: start|center|end|space-between, wrap: bool}, style{fills: [{color, opacity}], borderRadius, opacity, zIndex (int), corners{tl,tr,br,bl}: 四角独立圆角 (px), borderSides{top,right,bottom,left}: 四边独立颜色, borderWidths{tl,tr,br,bl}: 四边独立宽度, shadows: [{offsetX,offsetY,blur,spread,color,inset}], 支持多重阴影+内阴影, blendMode: normal|multiply|screen|overlay, layerBlur (float px), backdropBlur (float px), textShadow{offsetX,offsetY,blur,color}, clipPath: \"circle(50%)\" | \"polygon(0 0,100% 0,50% 100%)\", transform3D{rotateX,rotateY,rotateZ,perspective,translateZ}, overflow: visible|hidden|scroll}, content(str, Text 节点正文), constraints{grow: bool}, animation{type fade|slide|scale|rotate, duration, delay, easing}, interaction{type: shift|scale|opacity|glow, value, duration, delay, easing}"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "node.delete",
+      "description": "删除节点及其子树",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "node.update",
+      "description": "局部更新节点属性 (支持点路径)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "props": {
+            "type": "object",
+            "description": "部分更新,支持点路径: {name: 'Hero', 'style.fill': '#0A0A0A', 'layout.gap': 24, 'layout.padding.left': 48, content: '新文本'}"
+          }
+        },
+        "required": [
+          "nodeId",
+          "props"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "selection.get",
+      "description": "读取画布选区",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "selection.set",
+      "description": "设置画布选区",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "nodeIds"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "variant.define",
+      "description": "声明新变体 (含属性覆盖)",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "variantId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "overrides": {
+            "type": "object",
+            "description": "点路径属性覆盖,如 {\"style.fill\": \"#FFFFFF\", \"frame.width\": 180}. 空对象=仅状态开关 (如 hover 变体)"
+          }
+        },
+        "required": [
+          "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "variant.list",
+      "description": "列出节点的变体与当前选中",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "nodeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "variant.set",
+      "description": "切换节点变体",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "variantId": {
+            "type": "string",
+            "description": "已声明的变体 id"
+          }
+        },
+        "required": [
+          "nodeId",
+          "variantId"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,255 @@
+{
+  "document": {
+    "type": "CANVAS",
+    "id": "page1",
+    "name": "Landing",
+    "children": [
+      {
+        "id": "root",
+        "name": "Hero",
+        "type": "FRAME",
+        "absoluteBoundingBox": {
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 900
+        },
+        "backgroundColor": {
+          "r": 0.04,
+          "g": 0.04,
+          "b": 0.04,
+          "a": 1
+        },
+        "fills": [
+          {
+            "type": "SOLID",
+            "color": {
+              "r": 0.04,
+              "g": 0.04,
+              "b": 0.04,
+              "a": 1
+            }
+          }
+        ],
+        "children": [
+          {
+            "id": "nav",
+            "name": "Navbar",
+            "type": "FRAME",
+            "absoluteBoundingBox": {
+              "x": 0,
+              "y": 0,
+              "width": 1440,
+              "height": 80
+            },
+            "layoutMode": "HORIZONTAL",
+            "itemSpacing": 16,
+            "paddingLeft": 48,
+            "paddingRight": 48,
+            "counterAxisAlignItems": "CENTER",
+            "children": [
+              {
+                "id": "logo",
+                "name": "Logo",
+                "type": "TEXT",
+                "characters": "Acme",
+                "absoluteBoundingBox": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 80,
+                  "height": 32
+                },
+                "style": {
+                  "fontFamily": "Inter",
+                  "fontSize": 20,
+                  "fontWeight": 700
+                },
+                "fills": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 1.0,
+                      "g": 1.0,
+                      "b": 1.0,
+                      "a": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "nav-btn",
+                "name": "CTA",
+                "type": "TEXT",
+                "characters": "Get Started →",
+                "absoluteBoundingBox": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 140,
+                  "height": 40
+                },
+                "style": {
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": 500
+                },
+                "fills": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 1.0,
+                      "g": 1.0,
+                      "b": 1.0,
+                      "a": 1
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "hero-stack",
+            "name": "HeroContent",
+            "type": "FRAME",
+            "absoluteBoundingBox": {
+              "x": 0,
+              "y": 80,
+              "width": 1440,
+              "height": 820
+            },
+            "layoutMode": "VERTICAL",
+            "itemSpacing": 24,
+            "counterAxisAlignItems": "CENTER",
+            "primaryAxisAlignItems": "CENTER",
+            "children": [
+              {
+                "id": "h1",
+                "name": "Headline",
+                "type": "TEXT",
+                "characters": "Design at the speed of thought",
+                "absoluteBoundingBox": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 900,
+                  "height": 88
+                },
+                "style": {
+                  "fontFamily": "Inter",
+                  "fontSize": 72,
+                  "fontWeight": 700
+                },
+                "fills": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 1.0,
+                      "g": 1.0,
+                      "b": 1.0,
+                      "a": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "sub",
+                "name": "Subtitle",
+                "type": "TEXT",
+                "characters": "Ship beautiful product pages with an AI design agent.",
+                "absoluteBoundingBox": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 700,
+                  "height": 36
+                },
+                "style": {
+                  "fontFamily": "Inter",
+                  "fontSize": 24,
+                  "fontWeight": 400
+                },
+                "fills": [
+                  {
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.6901960784313725,
+                      "g": 0.6901960784313725,
+                      "b": 0.6901960784313725,
+                      "a": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "btn-row",
+                "name": "Buttons",
+                "type": "FRAME",
+                "absoluteBoundingBox": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 420,
+                  "height": 56
+                },
+                "layoutMode": "HORIZONTAL",
+                "itemSpacing": 16,
+                "counterAxisAlignItems": "CENTER",
+                "children": [
+                  {
+                    "id": "btn-primary",
+                    "name": "Primary",
+                    "type": "FRAME",
+                    "absoluteBoundingBox": {
+                      "x": 0,
+                      "y": 0,
+                      "width": 200,
+                      "height": 56
+                    },
+                    "cornerRadius": 12,
+                    "fills": [
+                      {
+                        "type": "SOLID",
+                        "color": {
+                          "r": 0.43137254901960786,
+                          "g": 0.33725490196078434,
+                          "b": 0.8117647058823529,
+                          "a": 1
+                        }
+                      }
+                    ],
+                    "children": [
+                      {
+                        "id": "btn-label",
+                        "name": "Label",
+                        "type": "TEXT",
+                        "characters": "Try free",
+                        "absoluteBoundingBox": {
+                          "x": 0,
+                          "y": 0,
+                          "width": 100,
+                          "height": 24
+                        },
+                        "style": {
+                          "fontFamily": "Inter",
+                          "fontSize": 18,
+                          "fontWeight": 400
+                        },
+                        "fills": [
+                          {
+                            "type": "SOLID",
+                            "color": {
+                              "r": 1.0,
+                              "g": 1.0,
+                              "b": 1.0,
+                              "a": 1
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

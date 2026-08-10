@@ -1,0 +1,126 @@
+:root {
+  --bg: #18181b;
+  --panel: #202024;
+  --panel-border: #2f2f34;
+  --text: #e4e4e7;
+  --text-dim: #a1a1aa;
+  --accent: #6E56CF;
+  --accent-hover: #7c66d9;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* ---------------- 顶栏 ---------------- */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 44px;
+  padding: 0 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--panel-border);
+  font-size: 13px;
+  user-select: none;
+}
+.topbar .brand { font-weight: 700; letter-spacing: -0.01em; }
+.topbar .brand span { color: var(--accent); }
+.topbar .spacer { flex: 1; }
+.topbar .badge {
+  font-size: 11px; color: var(--text-dim);
+  border: 1px solid var(--panel-border); border-radius: 4px; padding: 1px 6px;
+}
+.topbar .conn { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-dim); }
+.topbar .dot { width: 8px; height: 8px; border-radius: 50%; background: #71717a; }
+.topbar .dot.on { background: #4ade80; }
+.topbar .dot.off { background: #f87171; }
+
+.tool-btn {
+  background: transparent; color: var(--text); border: 1px solid var(--panel-border);
+  border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+}
+.tool-btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+.tool-btn:disabled { opacity: 0.4; cursor: default; }
+
+/* ---------------- 主区 ---------------- */
+.main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* ---------------- 面板 ---------------- */
+.panel {
+  background: var(--panel);
+  border-right: 1px solid var(--panel-border);
+  width: 232px;
+  overflow-y: auto;
+  font-size: 12px;
+  user-select: none;
+}
+.panel.right { border-right: none; border-left: 1px solid var(--panel-border); width: 260px; }
+.panel h3 {
+  font-size: 11px; font-weight: 600; color: var(--text-dim);
+  text-transform: uppercase; letter-spacing: 0.05em;
+  margin: 0; padding: 10px 12px 6px;
+}
+.panel .row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 12px; color: var(--text);
+}
+.panel .row .k { color: var(--text-dim); }
+
+.layer {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 8px; border-radius: 5px; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.layer:hover { background: #2a2a30; }
+.layer.sel { background: var(--accent); color: #fff; }
+.layer .type-ic { opacity: 0.6; font-size: 11px; }
+.layer.sel .type-ic { opacity: 1; }
+
+/* ---------------- 属性面板 ---------------- */
+.prop-section { border-top: 1px solid var(--panel-border); margin-top: 4px; }
+.prop-field { padding: 6px 12px; }
+.prop-field label { display: block; font-size: 11px; color: var(--text-dim); margin-bottom: 3px; }
+.prop-field input[type="text"],
+.prop-field input[type="number"],
+.prop-field select {
+  width: 100%; background: #18181b; color: var(--text);
+  border: 1px solid var(--panel-border); border-radius: 5px;
+  padding: 4px 8px; font-size: 12px; outline: none;
+}
+.prop-field input:focus, .prop-field select:focus { border-color: var(--accent); }
+.prop-field input[type="color"] { width: 100%; height: 26px; background: transparent; border: 1px solid var(--panel-border); border-radius: 5px; padding: 1px; cursor: pointer; }
+.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+.empty-hint {
+  padding: 20px 14px; color: var(--text-dim); text-align: center; line-height: 1.6;
+}
+
+/* ---------------- 入场动画 ---------------- */
+@keyframes lf-fade-in  { from { opacity: 0; } to { opacity: 1; } }
+@keyframes lf-slide-in { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes lf-scale-in { from { opacity: 0; transform: scale(0.94); } to { opacity: 1; transform: scale(1); } }
+@keyframes lf-rotate-in { from { opacity: 0; transform: rotate(-3deg) scale(0.96); } to { opacity: 1; transform: rotate(0) scale(1); } }
+
+/* ---------------- 循环动画 — ping-pong ---------------- */
+@keyframes lf-fade-in-loop  { from { opacity: 0; } to { opacity: 1; } }
+@keyframes lf-slide-in-loop { from { opacity: 0.3; transform: translateY(24px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes lf-scale-in-loop { from { opacity: 0.3; transform: scale(0.94); } to { opacity: 1; transform: scale(1); } }
+@keyframes lf-rotate-in-loop { from { opacity: 0.3; transform: rotate(-3deg) scale(0.96); } to { opacity: 1; transform: rotate(0) scale(1); } }

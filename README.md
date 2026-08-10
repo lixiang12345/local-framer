@@ -1,0 +1,150 @@
+# local-framer
+
+一个本地运行的 **Framer 风格设计画布**,核心特征:
+
+- **双向实时画布** — React/Vite 前端 + FastAPI 后端,WebSocket 同步节点树
+- **Agent 驱动设计** — 对话式生成/修改界面,流式思考 + 工具调用 + 画布高亮
+- **单一 schema 驱动** — 画布前端、协议实现、Agent 工具定义共享一份契约
+- **Framer 能力子集** — auto-layout / 变体 / 组件库 / 入场动画 / 交互 / Code Override
+
+```
+┌─────────────────────────┐   WebSocket (JSON-RPC 2.0)   ┌──────────────────────────┐
+│  canvas/   React 画布    │ ◄──────────────────────────► │  server/   FastAPI 后端   │
+│  - 节点树渲染 (renderer)  │        tree.snapshot /       │  - 协议执行 (protocol.py) │
+│  - 属性面板 (Inspector)   │        agent.* 事件           │  - Agent 对话循环         │
+│  - Agent 对话面板         │                              │  - 状态管理 (store.py)    │
+└─────────────────────────┘                              └──────────────────────────┘
+```
+
+## 快速开始
+
+### Docker(推荐)
+
+```bash
+docker build -t local-framer .
+docker run -p 8178:8177 -e ANTHROPIC_AUTH_TOKEN=... -e ANTHROPIC_BASE_URL=... local-framer
+```
+
+打开 http://localhost:8178。
+
+- `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN` — Agent 用的 Claude API 密钥(代理网关用后者)
+- `ANTHROPIC_BASE_URL` — 可选,自定义 API 端点
+- `LF_MODEL` — 模型名,默认 `claude-sonnet-4-5`
+- `LF_STATE` — 初始画布文件,默认空画布(`/app/canvas/state.empty.json`);加载 demo 用 `/app/canvas/state.json`
+
+### 本地开发
+
+```bash
+# 后端 (端口 8177)
+pip install -r requirements.txt
+uvicorn server.main:app --port 8177 --reload
+
+# 前端 (端口 5173,代理 /api 与 /ws 到 8177)
+cd canvas
+npm install
+npm run dev
+```
+
+打开 http://localhost:5173。
+
+## 核心概念
+
+### 节点模型
+
+一棵节点树即整个画布状态。根是 `Frame`,子节点可以是:
+
+| 类型 | 说明 |
+|------|------|
+| `Frame` | 画布容器 |
+| `Stack` | 自动布局容器(flexbox / grid) |
+| `Text` | 文本节点 |
+| `Image` / `Vector` | 图片 / 矢量 |
+| `Component` | 组件实例(从组件库插入) |
+| `Icon` | Lucide 图标(58 个内置) |
+
+节点属性分层:`frame`(几何)、`layout`(自动布局:direction / gap / padding / align / justify / wrap / position / aspectRatio)、`style`(fills / border / corners / shadows / filters / transform3D / clipPath / cursor / overflow …)、`text`(字体/颜色/装饰)、`constraints`(grow / stretch)。
+
+### Agent 协议
+
+画布与 Agent 之间通过 JSON-RPC 2.0 命令通信,共 25 个方法(单一 schema 驱动):
+
+```
+node.create / node.update / node.delete / node.clone
+component.insert / component.list / component.create
+variant.set / variant.define / variant.list
+design.animate / design.interaction / design.applyTokens / design.askUser
+icon.list / icon.insert / assets.insertImage
+selection.set / selection.get / history.undo / history.redo
+canvas.get_tree / canvas.get_node
+breakpoint.list / breakpoint.set
+```
+
+`node.update` 支持**点路径**(如 `"style.text.fontSize": 40`),可任意深度更新嵌套字段。
+服务端事件:`tree.snapshot` / `agent.text` / `agent.thinking` / `agent.activity` / `agent.tool` / `agent.askUser` / `agent.done` / `agent.error`。
+
+### 特性清单
+
+- **Auto-layout** — flexbox + grid,方向 / 间距 / 对齐 / 分布 / 换行 / 外边距
+- **多层样式** — 多层 fills(含结构化渐变)、多层 shadows、四边独立 border、四角独立圆角
+- **动效** — 入场动画(fade/slide/scale/rotate,支持 spring / loop / scroll-trigger)、hover/tap 交互(shift/scale/opacity/glow)
+- **变体** — 节点多组属性覆盖,可切换生效
+- **组件库** — 内置 button/primary、button/secondary、card、navbar;可从画布提升新组件
+- **Code Override** — 声明式事件+状态+条件,绑定 click / hover / scroll 交互逻辑
+- **响应式** — 断点切换,整树缩放到目标宽度
+- **设计令牌** — 全局颜色 / 字体 / 间距 / 圆角 / 阴影,一键主题化
+
+## 项目结构
+
+```
+├── canvas/            React 前端
+│   ├── src/
+│   │   ├── renderer.tsx      节点树渲染引擎 (样式→CSS)
+│   │   ├── Inspector.tsx     属性面板
+│   │   ├── Viewport.tsx      画布视口 (pan/zoom/选择/拖拽)
+│   │   ├── AgentPanel.tsx    Agent 对话面板
+│   │   ├── protocol.ts       WebSocket 协议客户端
+│   │   ├── types.ts          TS 类型契约 (Python 模型镜像)
+│   │   └── plugins/          客户端插件 (session-log)
+│   └── state.json / state.empty.json    初始画布状态
+├── server/            FastAPI 后端
+│   └── main.py        协议分发 + Agent 循环 + 静态托管
+├── src/local_framer/
+│   ├── models.py      节点模型 (Pydantic,权威契约)
+│   ├── protocol.py    JSON-RPC 命令实现
+│   ├── tools.py       Agent 工具定义 + 系统提示词
+│   ├── store.py       状态机 (undo/redo/版本)
+│   ├── components.py  组件库
+│   ├── icons.py       Lucide 图标
+│   └── layout.py      布局引擎 (Python 镜像,测试用)
+├── schema/            protocol.json + nodes.json (单一 schema 源)
+├── scripts/           gen_schema / extract_framer / extract_figma / build_sample
+├── tests/             测试套件
+└── fixtures/          Framer / Figma 导出样例
+```
+
+## 契约与对齐
+
+三层契约严格一一对应,**schemata 由实现自动生成**,并有测试守卫防止漂移:
+
+- Python `models.py` ↔ TypeScript `types.ts` — 21 个模型字段级一致
+- 协议 `protocol.py` ↔ `tools.py` ↔ `schema/protocol.json` — 25 方法一致
+- `schema/nodes.json` — 由 `NodeTree.model_json_schema()` 生成
+
+重新生成 schema:
+
+```bash
+python3 scripts/gen_schema.py
+python3 -c "from src.local_framer.models import NodeTree; import json; json.dump(NodeTree.model_json_schema(), open('schema/nodes.json','w'), ensure_ascii=False, indent=2)"
+```
+
+运行测试:
+
+```bash
+python3 -m pytest tests/test_m1.py tests/test_protocol.py
+```
+
+## 设计初衷
+
+- **单一 schema 驱动三端** — 画布前端、后端协议、Agent 工具定义共享一份契约,改一处全同步
+- **声明式而非命令式** — 交互/动画都是节点属性,Agent 只需写数据,渲染器负责绑定
+- **本地优先** — 所有内容(画布状态、组件库、令牌)都是本地文件,无云依赖

@@ -1,0 +1,126 @@
+{
+  "root": {
+    "id": "page1",
+    "type": "Frame",
+    "name": "Page",
+    "frame": {
+      "x": 0.0,
+      "y": 0.0,
+      "width": 1440.0,
+      "height": 900.0,
+      "minWidth": null,
+      "maxWidth": null,
+      "minHeight": null,
+      "maxHeight": null,
+      "widthUnit": "px",
+      "heightUnit": "px"
+    },
+    "layout": {
+      "direction": "none",
+      "gap": 0,
+      "padding": {
+        "top": 0,
+        "right": 0,
+        "bottom": 0,
+        "left": 0
+      },
+      "margin": {
+        "top": 0,
+        "right": 0,
+        "bottom": 0,
+        "left": 0
+      },
+      "align": "start",
+      "justify": "start",
+      "wrap": false,
+      "position": "relative",
+      "aspectRatio": null,
+      "scrollBehavior": "none",
+      "fonts": [],
+      "gridColumns": 0,
+      "gridRowGap": 0,
+      "gridColumnGap": 0,
+      "gridItemSpan": 1
+    },
+    "style": {
+      "fills": [],
+      "fillOpacity": 1.0,
+      "borderColor": null,
+      "borderWidth": 0,
+      "borderSides": {
+        "top": null,
+        "right": null,
+        "bottom": null,
+        "left": null
+      },
+      "borderWidths": {
+        "tl": 0.0,
+        "tr": 0.0,
+        "br": 0.0,
+        "bl": 0.0
+      },
+      "borderRadius": 0.0,
+      "corners": {
+        "tl": 0.0,
+        "tr": 0.0,
+        "br": 0.0,
+        "bl": 0.0
+      },
+      "opacity": 1.0,
+      "shadow": null,
+      "shadows": [],
+      "textShadow": null,
+      "backdropBlur": 0.0,
+      "layerBlur": 0.0,
+      "blendMode": "normal",
+      "zIndex": 0,
+      "clipPath": null,
+      "cursor": null,
+      "text": null,
+      "overflow": "visible",
+      "overflowX": null,
+      "overflowY": null,
+      "filters": {
+        "blur": 0.0,
+        "brightness": 100.0,
+        "contrast": 100.0,
+        "grayscale": 0.0,
+        "hueRotate": 0.0,
+        "invert": 0.0,
+        "saturate": 100.0,
+        "sepia": 0.0
+      },
+      "borderStyles": {
+        "top": "solid",
+        "right": "solid",
+        "bottom": "solid",
+        "left": "solid"
+      },
+      "transform3D": {
+        "rotateX": 0.0,
+        "rotateY": 0.0,
+        "rotateZ": 0.0,
+        "perspective": 0.0,
+        "translateZ": 0.0
+      }
+    },
+    "constraints": {
+      "grow": false,
+      "stretch": false
+    },
+    "content": "",
+    "fontVariationSettings": {},
+    "src": null,
+    "componentId": null,
+    "componentOverrides": {},
+    "variant": "default",
+    "variants": [],
+    "animation": null,
+    "interaction": null,
+    "codeOverride": null,
+    "children": []
+  },
+  "version": 0,
+  "breakpoints": [],
+  "activeBreakpoint": "desktop"
+}

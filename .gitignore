@@ -1,0 +1,13 @@
+__pycache__
+*.pyc
+.venv
+.pytest_cache
+node_modules
+dist
+.DS_Store
+.env
+*.egg-info
+
+# 构建缓存 / 测试产物
+canvas/tsconfig.tsbuildinfo
+canvas/state.figma.json

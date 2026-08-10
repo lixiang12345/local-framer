@@ -1,0 +1,10 @@
+node_modules
+canvas/dist
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.env
+.git
+.DS_Store
+*.egg-info
