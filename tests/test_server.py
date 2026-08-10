@@ -132,3 +132,34 @@ def test_command_pages_via_http(client):
     assert r.json()["ok"] is True
     r = client.post("/api/command", json={"method": "page.remove", "params": {"pageId": pid}})
     assert r.json()["ok"] is True
+
+
+def test_cms_runtime_api(client):
+    # 建一个集合 + 条目
+    r = client.post("/api/command", json={"method": "cms.collection.upsert",
+                                          "params": {"name": "News", "variables": [{"id": "title", "name": "标题"}]}})
+    cid = r.json()["result"]["collectionId"]
+    r = client.post("/api/command", json={"method": "cms.item.upsert",
+                                          "params": {"collection": cid, "values": {"title": "第一篇"}}})
+    item_id = r.json()["result"]["itemId"]
+
+    # 运行时读取
+    r = client.get("/cms/collections")
+    assert any(c["id"] == cid for c in r.json()["collections"])
+    r = client.get(f"/cms/{cid}")
+    assert r.json()["items"][0]["values"]["title"] == "第一篇"
+
+    # 运行时写入 (POST upsert)
+    r = client.post(f"/cms/{cid}", json={"id": item_id, "values": {"title": "更新标题"}})
+    assert r.json()["ok"] is True
+    r = client.get(f"/cms/{cid}")
+    assert r.json()["items"][0]["values"]["title"] == "更新标题"
+
+    # 运行时删除
+    r = client.delete(f"/cms/{cid}/{item_id}")
+    assert r.json()["ok"] is True
+    r = client.get(f"/cms/{cid}")
+    assert r.json()["items"] == []
+
+    # 404
+    assert client.get("/cms/nope").status_code == 404

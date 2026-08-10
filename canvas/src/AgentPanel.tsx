@@ -4,6 +4,20 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getPlugins } from "./plugins";
 
+// ⑬ 参考图多模态: 把图片降采样为 JPEG dataURL, 控制体积上限
+async function downscaleImage(file: File, maxEdge: number, quality: number): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("no ctx");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
 interface Msg {
   kind: "user" | "agent" | "tool" | "error" | "thinking" | "activity";
   text: string;
@@ -81,7 +95,16 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
     setActivity({ text: "正在准备设计上下文…", phase: "prepare" });
     thinkingAcc.current = "";
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "prompt", text: t }));
+      const payload: Record<string, unknown> = { type: "prompt", text: t };
+      if (refImagesRef.current.length > 0) {
+        payload.images = [...refImagesRef.current];
+      }
+      wsRef.current.send(JSON.stringify(payload));
+      if (refImagesRef.current.length > 0) {
+        setMsgs((p) => [...p, { kind: "user", text: `📎 附带 ${refImagesRef.current.length} 张参考图` }]);
+        refImagesRef.current = [];
+        setRefImages([]);
+      }
     } else {
       setMsgs((p) => [...p, { kind: "error", text: "agent 通道未连接 (需要后端 + LOCAL_FRAMER_API_KEY)" }]);
       setBusy(false);
@@ -118,6 +141,26 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
       setSuggesting(false);
     }
   }, [onApplySuggestion, push, suggesting, suggestion]);
+
+  const [refImages, setRefImages] = useState<string[]>([]);
+  const refImagesRef = useRef<string[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // ⑬ 参考图: 读取 → canvas 降采样 → JPEG dataURL (≤1536px, 上限 4 张)
+  const attachImages = useCallback(async (files: FileList | null) => {
+    if (!files?.length) return;
+    const added: string[] = [];
+    for (const file of Array.from(files).slice(0, 4 - refImagesRef.current.length)) {
+      if (!file.type.startsWith("image/")) continue;
+      try {
+        added.push(await downscaleImage(file, 1536, 0.85));
+      } catch { /* 忽略无法解码的图片 */ }
+    }
+    if (added.length) {
+      refImagesRef.current = [...refImagesRef.current, ...added];
+      setRefImages([...refImagesRef.current]);
+    }
+  }, []);
 
   const answerUser = useCallback((answer: string) => {
     // busy 在 askUser 事件到达时已被置 false — 只要求 askUser 存在即可发送
@@ -333,7 +376,20 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
             </button>
           ))}
         </div>
-        <div style={{ padding: "0 12px 10px", display: "flex", gap: 8 }}>
+        <div style={{ padding: "0 12px 10px", display: "flex", gap: 8, alignItems: "flex-end" }}>
+          {refImages.length > 0 && (
+            <div style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap", width: "100%", marginBottom: -2 }}>
+              {refImages.map((src, i) => (
+                <span key={i} style={{ position: "relative", display: "inline-flex" }}>
+                  <img src={src} alt={`参考图 ${i + 1}`} style={{ width: 44, height: 44, objectFit: "cover", borderRadius: 6, border: "1px solid var(--panel-border)" }} />
+                  <button onClick={() => {
+                    refImagesRef.current = refImagesRef.current.filter((_, idx) => idx !== i);
+                    setRefImages([...refImagesRef.current]);
+                  }} style={{ position: "absolute", top: -6, right: -6, width: 16, height: 16, borderRadius: "50%", background: "#3f3f46", color: "#fff", border: "none", fontSize: 10, lineHeight: "16px", cursor: "pointer" }}>×</button>
+                </span>
+              ))}
+            </div>
+          )}
           <textarea
             ref={inputRef}
             rows={1}
@@ -348,6 +404,12 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
               borderRadius: 8, padding: "8px 12px", fontSize: 13, resize: "none", outline: "none",
             }}
           />
+          <button className="tool-btn" title="附加参考图 (最多 4 张)" disabled={busy || refImages.length >= 4}
+            onClick={() => fileInputRef.current?.click()} style={{ alignSelf: "flex-end" }}>
+            📎
+          </button>
+          <input ref={fileInputRef} type="file" accept="image/*" multiple hidden
+            onChange={(e) => { void attachImages(e.target.files); e.target.value = ""; }} />
           <button className="tool-btn" onClick={() => send(input)} disabled={busy || !input.trim()}
             style={{ alignSelf: "flex-end" }}>
             发送

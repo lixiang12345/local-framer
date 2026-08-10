@@ -645,6 +645,21 @@ export const NodeView = React.memo(function NodeView({
     return () => { document.body.style.overflow = previous; };
   }, [effective.backdrop?.blockScroll, isFixedOverlay]);
 
+  // ⑭ 变体切换动画: variant 变化时短暂开启过渡, 让尺寸/位置/颜色平滑迁移
+  const variantRef = useRef<string | undefined>(undefined);
+  const [variantAnimating, setVariantAnimating] = useState(false);
+  const currentVariantId = effective.variant;
+  useEffect(() => {
+    const current = currentVariantId;
+    const previous = variantRef.current;
+    variantRef.current = current;
+    if (previous && current && previous !== current) {
+      setVariantAnimating(true);
+      const timer = setTimeout(() => setVariantAnimating(false), 380);
+      return () => clearTimeout(timer);
+    }
+  }, [currentVariantId]);
+
   if (!effective.visible) return null;
 
   const base = overlayNodeStyle(effective, nodeStyle(effective, asFlexItem));
@@ -785,6 +800,13 @@ export const NodeView = React.memo(function NodeView({
       ...ixStyle,
       ...deferredRendering,
       transform,
+      ...(variantAnimating ? {
+        transition: [
+          "left 320ms cubic-bezier(0.4,0,0.2,1)", "top 320ms cubic-bezier(0.4,0,0.2,1)",
+          "width 320ms cubic-bezier(0.4,0,0.2,1)", "height 320ms cubic-bezier(0.4,0,0.2,1)",
+          "background-color 320ms ease", "color 320ms ease", "opacity 320ms ease", "transform 320ms cubic-bezier(0.4,0,0.2,1)",
+        ].join(", "),
+      } : {}),
       cursor: effective.style.cursor || (effective.href ? "pointer" : "default"),
     },
     role: effective.semanticRole || undefined,

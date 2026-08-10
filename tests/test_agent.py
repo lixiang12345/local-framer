@@ -425,7 +425,7 @@ def test_agent_turn_timeout_does_not_count_waiting_for_user(store, monkeypatch):
             await asyncio.sleep(0.03)
             return json.dumps({"type": "answer", "text": "continue"})
 
-    async def wait_for_user(_store, ws, _text):
+    async def wait_for_user(_store, ws, _text, _images=None):
         assert await main._receive_agent_answer(ws) == "continue"
         main._model_round_deadline()
         await main._send_agent_event(ws, "agent.done", text="continued")
@@ -566,3 +566,63 @@ def test_system_prompt_forbids_text_fill_and_nested_default_frame_confusion():
     assert "style.fills" in SYSTEM_PROMPT
     assert "1440x900" in SYSTEM_PROMPT
     assert "Root sections must use fill width" in SYSTEM_PROMPT
+
+
+def test_plan_rejected_rolls_back_turn(store, monkeypatch):
+    """P2: 模型提交 design.plan, 用户拒绝 → 抛 _PlanRejected (由 run_agent_turn 回滚)。"""
+    import asyncio
+    from server import main as server_main
+    from server.main import run_agent_turn
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+
+    class RejectPlanWS(FakeWS):
+        def __init__(self):
+            super().__init__()
+            self.decided = False
+
+        async def receive_text(self):
+            if not self.decided:
+                self.decided = True
+                return json.dumps({"type": "plan", "decision": "reject", "reason": "换个方案"})
+            await asyncio.sleep(30)  # 不应再被读取 (回合已终止)
+
+    plan_params = {
+        "title": "重构导航", "summary": "把导航收进固定容器",
+        "steps": [{"description": "创建容器", "method": "node.create"}],
+    }
+
+    # --- 拒绝路径: ws 在 _canvas_sockets 时等待用户, 拒绝则抛 _PlanRejected ---
+    ws_reject = RejectPlanWS()
+    server_main._canvas_sockets.add(ws_reject)
+    try:
+        async def reject():
+            with pytest.raises(server_main._PlanRejected):
+                await server_main._receive_plan_decision(
+                    ws_reject, {"title": "重构导航", "summary": "s", "steps": [{"description": "d"}]})
+        asyncio.run(reject())
+        assert ws_reject.sent[0]["event"] == "canvas.plan_request"
+    finally:
+        server_main._canvas_sockets.discard(ws_reject)
+
+    # --- 接受路径: 完整 run_agent_turn, 模型 plan 后继续建节点 ---
+    class AcceptPlanWS(FakeWS):
+        async def receive_text(self):
+            return json.dumps({"type": "plan", "decision": "accept"})
+
+    _patch([[
+        ev_tool_start("design.plan", 1),
+        ev_tool_json(json.dumps(plan_params), 1),
+        ev_tool_start("node.create", 2),
+        ev_tool_json(json.dumps({"type": "Frame", "nodeId": "nav-shell", "props": {"name": "NavShell"}}), 2),
+    ], [ev_text("按方案执行完成")]])
+    ws_accept = AcceptPlanWS()
+    server_main._canvas_sockets.add(ws_accept)
+    try:
+        asyncio.run(run_agent_turn(store, ws_accept, "按方案重构导航"))
+    finally:
+        server_main._canvas_sockets.discard(ws_accept)
+
+    assert store.get("nav-shell") is not None
+    assert ws_accept.sent[-1]["event"] == "agent.done"

@@ -1067,3 +1067,22 @@ def test_page_remove_keeps_at_least_one(store):
     assert [p["id"] for p in pages] == ["root"]
     with pytest.raises(CommandError, match="至少保留一个页面"):
         call(store, "page.remove", {"pageId": "root"})
+
+
+# ---------- P4: MCP server 暴露的工具与协议一致 ----------
+
+def test_mcp_server_registers_expected_tools():
+    import asyncio
+    from src.local_framer import mcp_server
+
+    async def check():
+        tools = await mcp_server.server.list_tools()
+        return {t.name for t in tools}
+
+    names = asyncio.run(check())
+    assert "canvas_get_tree" in names
+    assert "node_create" in names
+    assert "canvas_apply_ops" in names
+    assert "canvas_audit" in names
+    assert "cms_item_upsert" in names
+    assert len(names) >= 10

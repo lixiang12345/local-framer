@@ -105,6 +105,10 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 - **自动组件化** — 检测到相似兄弟结构时提议合并为组件, 一键转换 (保序替换为实例)
 - **多页面路由** — root 顶层子树即页面, 顶栏切换/新建/删除; 每页可独立编辑
 - **静态 HTML 导出** — 把当前页面渲染捕获为自包含静态 HTML 文件 (内联计算样式, 无 JS 依赖)
+- **参考图多模态** — 面板可附参考图 (自动降采样 ≤1536px), OpenAI/Anthropic 双通道图像输入
+- **变体动画过渡** — 切换 variant 时节点平滑过渡 (位置/尺寸/颜色 320ms)
+- **MCP server** — `python -m src.local_framer.mcp_server` 把画布暴露为 12 个 MCP 工具 (stdio), 与 Web 端同一协议
+- **CMS 真实运行时** — `/cms/collections` `/cms/{id}` `/cms/{id}` (POST) `/cms/{id}/{item}` (DELETE) HTTP API, 与画布共享 Store, 外部客户端可实时读写集合与条目
 - **表单与 Overlay** — 原生表单输入、提交实例、Fixed/Relative Overlay、遮罩关闭与滚动锁定
 - **CMS** — Collection / Variable / Item 数据契约、模板重复、RichText 与图片变量绑定
 - **Code Override** — 声明式事件+状态+条件,绑定 click / hover / scroll 交互逻辑

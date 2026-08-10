@@ -22,7 +22,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -777,9 +777,37 @@ async def ws_agent(ws: WebSocket):
             msg = json.loads(await ws.receive_text())
             if msg.get("type") != "prompt":
                 continue
-            await run_agent_turn(store, ws, msg.get("text", ""))
+            await run_agent_turn(
+                store,
+                ws,
+                msg.get("text", ""),
+                images=_sanitize_ref_images(msg.get("images")),
+            )
     except (WebSocketDisconnect, RuntimeError, AgentClientDisconnected):
         pass
+
+
+_MAX_REF_IMAGES = 4
+_MAX_REF_IMAGE_CHARS = 2_500_000
+
+
+def _sanitize_ref_images(raw: Any) -> list[str]:
+    """⑬ 参考图多模态: 只接受 data:/https?:// 的图片引用, 限制数量与体积。"""
+    if not isinstance(raw, list):
+        return []
+    images: list[str] = []
+    for item in raw[: _MAX_REF_IMAGES]:
+        if not isinstance(item, str):
+            continue
+        item = item.strip()
+        if not (item.startswith("data:image/")
+                or item.startswith("http://")
+                or item.startswith("https://")):
+            continue
+        if item.startswith("data:") and len(item) > _MAX_REF_IMAGE_CHARS:
+            continue
+        images.append(item)
+    return images
 
 
 def _tree_outline(node: dict, depth: int = 0) -> dict:
@@ -1203,7 +1231,7 @@ async def _iterate_model_stream(stream: Any, *, deadline: float):
         yield event
 
 
-async def run_agent_turn(store: Store, ws: WebSocket, user_text: str) -> None:
+async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
     """一次 agent 对话轮:streaming 工具调用 → 执行 → 结果回传 → 直到收尾。"""
     budget = _AgentTurnBudget(_AGENT_TURN_TIMEOUT)
     budget_token = _agent_turn_budget.set(budget)
@@ -1211,7 +1239,7 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str) -> None:
     store.snapshot_turn_baseline()
     turn_ok = False
     try:
-        await _run_agent_turn_inner(store, ws, user_text)
+        await _run_agent_turn_inner(store, ws, user_text, images or [])
         turn_ok = True
     except AgentClientDisconnected:
         raise
@@ -1255,7 +1283,7 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str) -> None:
             pass
 
 
-async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str) -> None:
+async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
     """Agent 对话轮 — 根据 LF_MODEL 选择 Anthropic 或 OpenAI 通道。"""
     model = os.environ.get("LF_MODEL", "claude-opus-5")
     has_key = bool(os.environ.get("LOCAL_FRAMER_API_KEY"))
@@ -1275,7 +1303,7 @@ async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str) -> 
                 ws, "agent.error", text="缺少 openai SDK (pip install openai)"
             )
             return
-        await _run_agent_turn_openai(store, ws, user_text)
+        await _run_agent_turn_openai(store, ws, user_text, images or [])
     else:
         try:
             from anthropic import AsyncAnthropic  # noqa: F811
@@ -1286,10 +1314,31 @@ async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str) -> 
                 text="缺少 anthropic SDK (pip install -r requirements.txt)",
             )
             return
-        await _run_agent_turn_anthropic(store, ws, user_text)
+        await _run_agent_turn_anthropic(store, ws, user_text, images or [])
 
 
-async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) -> None:
+def _anthropic_user_message(text: str, images: list[str]) -> dict:
+    """⑬ 参考图多模态: 构造 Anthropic 格式 user 消息 (文本 + 图片)。"""
+    if not images:
+        return {"role": "user", "content": text}
+    content: list[Any] = [{"type": "text", "text": text}]
+    for image in images:
+        if image.startswith("data:image/"):
+            head, _, payload = image.partition(",")
+            media_type = head.removeprefix("data:").split(";")[0] or "image/jpeg"
+            content.append({
+                "type": "image",
+                "source": {"type": "base64", "media_type": media_type, "data": payload},
+            })
+        else:
+            content.append({
+                "type": "image",
+                "source": {"type": "url", "url": image},
+            })
+    return {"role": "user", "content": content}
+
+
+async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
     """OpenAI 通道 (gpt-5.6-sol) — function calling + streaming。"""
     from openai import AsyncOpenAI
 
@@ -1310,7 +1359,7 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
 
     messages: list[dict] = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_text},
+        _openai_user_message(user_text, images),
     ]
 
     def _refresh_snapshot() -> None:
@@ -1528,7 +1577,17 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str) ->
     )
 
 
-async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str) -> None:
+def _openai_user_message(text: str, images: list[str]) -> dict:
+    """⑬ 参考图多模态: 构造 OpenAI 格式 user 消息 (文本 + 图片)。"""
+    if not images:
+        return {"role": "user", "content": text}
+    content: list[Any] = [{"type": "text", "text": text}]
+    for image in images:
+        content.append({"type": "image_url", "image_url": {"url": image}})
+    return {"role": "user", "content": content}
+
+
+async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
     """Anthropic 通道 (claude-opus-4-8 / claude-opus-5)。"""
     from anthropic import AsyncAnthropic
 
@@ -1540,7 +1599,7 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str)
     )
     model = os.environ.get("LF_MODEL", "claude-opus-5")
     messages: list[dict] = [
-        {"role": "user", "content": user_text},
+        _anthropic_user_message(user_text, images),
     ]
 
     # 无状态代理:每次先把当前画布发给模型,让它有上下文
@@ -1769,6 +1828,66 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str)
 @app.get("/api/methods")
 async def methods_list():
     return {"methods": methods()}
+
+
+# ------------------------------------------------------------ CMS 真实运行时
+# ⑯: CMS 数据以 HTTP API 对外提供 (真实运行时): 外部客户端可直接读写集合/条目,
+# 与画布共享同一 Store, 变更通过 store.apply 原子提交并广播 tree 事件。
+
+@app.get("/cms/collections")
+def cms_collections_runtime():
+    store = get_store()
+    return {"collections": [c.model_dump() for c in store.tree.collections]}
+
+
+@app.get("/cms/{collection_id}")
+def cms_collection_runtime(collection_id: str):
+    store = get_store()
+    collection = next(
+        (c for c in store.tree.collections if c.id == collection_id or c.name == collection_id),
+        None,
+    )
+    if collection is None:
+        raise HTTPException(404, f"CMS collection 不存在: {collection_id}")
+    return {
+        "id": collection.id,
+        "name": collection.name,
+        "variables": [v.model_dump() for v in collection.variables],
+        "items": [item.model_dump() for item in collection.items],
+    }
+
+
+@app.post("/cms/{collection_id}")
+def cms_upsert_item_runtime(collection_id: str, payload: dict):
+    store = get_store()
+    try:
+        result = execute(store, "cms.item.upsert", {
+            "collection": collection_id,
+            "itemId": payload.get("id"),
+            "values": payload.get("values") or {},
+            "slug": payload.get("slug"),
+        })
+    except CommandError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, **result}
+
+
+@app.delete("/cms/{collection_id}/{item_id}")
+def cms_delete_item_runtime(collection_id: str, item_id: str):
+    store = get_store()
+    collection = next(
+        (c for c in store.tree.collections if c.id == collection_id or c.name == collection_id),
+        None,
+    )
+    if collection is None:
+        raise HTTPException(404, f"CMS collection 不存在: {collection_id}")
+
+    def mutate(tree: NodeTree) -> None:
+        target = next(c for c in tree.collections if c.id == collection.id)
+        target.items = [item for item in target.items if item.id != item_id]
+
+    version = store.apply(mutate)
+    return {"ok": True, "version": version}
 
 
 _dist = ROOT / "canvas" / "dist"
