@@ -618,7 +618,9 @@ def test_plan_rejected_rolls_back_turn(store, monkeypatch):
         ev_tool_json(json.dumps(plan_params), 1),
         ev_tool_start("node.create", 2),
         ev_tool_json(json.dumps({"type": "Frame", "nodeId": "nav-shell", "props": {"name": "NavShell"}}), 2),
-    ], [ev_text("按方案执行完成")]])
+    ], [ev_text("按方案执行完成")],
+        # DA-004: 没有 audit/layout/screenshot 证据时门禁会要求补齐, 这里模型仍只回文本。
+        [ev_text("确认完成")], [ev_text("确认完成")]])
     ws_accept = AcceptPlanWS()
     server_main._canvas_sockets.add(ws_accept)
     try:
@@ -627,7 +629,146 @@ def test_plan_rejected_rolls_back_turn(store, monkeypatch):
         server_main._canvas_sockets.discard(ws_accept)
 
     assert store.get("nav-shell") is not None
-    assert ws_accept.sent[-1]["event"] == "agent.done"
+    done = ws_accept.sent[-1]
+    assert done["event"] == "agent.done"
+    # 证据缺失不再算成功: 回合改动保留, 但明确标记需要人工复核。
+    assert done["reviewRequired"] is True
+    assert any("canvas.audit" in failure for failure in done["review"]["gate"]["failures"])
+
+
+# ------------------------------------------------- DA-004 完成门禁 (视觉证据)
+
+class _AcceptPlanWS(FakeWS):
+    """Agent 连接自身即可批准 Plan (不进 _canvas_sockets → 视为无浏览器附着)。"""
+
+    async def receive_text(self):
+        return json.dumps({"type": "plan", "decision": "accept"})
+
+
+_GATE_PLAN = {
+    "title": "加一个区块",
+    "summary": "在页面尾部补一个容器",
+    "steps": [{"description": "创建容器", "method": "node.create"}],
+}
+
+
+def _gate_round_one(*, audit: bool):
+    """第一轮: 提交 plan → 建节点 → (可选) 立刻审计。"""
+    events = [
+        ev_tool_start("design.plan", 1),
+        ev_tool_json(json.dumps(_GATE_PLAN), 1),
+        ev_tool_start("node.create", 2),
+        ev_tool_json(json.dumps({"type": "Frame", "nodeId": "gate-frame",
+                                 "props": {"name": "GateFrame"}}), 2),
+    ]
+    if audit:
+        events += [ev_tool_start("canvas.audit", 3), ev_tool_json("{}", 3)]
+    return events
+
+
+def test_read_only_turn_finishes_without_visual_evidence(store, monkeypatch):
+    """只读回合不欠证据: 门禁不适用, 直接收尾。"""
+    import asyncio
+    from server.main import run_agent_turn
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+    _patch([
+        [ev_tool_start("canvas.get_tree", 1), ev_tool_json("{}", 1)],
+        [ev_text("页面结构如上,没有改动。")],
+    ])
+    ws = _AcceptPlanWS()
+    version_before = store.version
+
+    asyncio.run(run_agent_turn(store, ws, "描述一下当前页面"))
+
+    done = ws.sent[-1]
+    assert done["event"] == "agent.done"
+    assert done["reviewRequired"] is False
+    assert done["review"]["gate"]["required"] is False
+    assert store.version == version_before
+
+
+def test_write_turn_cannot_finish_without_audit(store, monkeypatch):
+    """改了画布却不审计 → 门禁先要求补齐, 耗尽重试后标记需人工复核 (改动保留)。"""
+    import asyncio
+    from server.main import run_agent_turn
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+    fake = _patch([
+        _gate_round_one(audit=False),
+        [ev_text("做完了")], [ev_text("真的做完了")], [ev_text("就是做完了")],
+    ])
+    ws = _AcceptPlanWS()
+
+    asyncio.run(run_agent_turn(store, ws, "补一个区块"))
+
+    # 门禁不回滚: 改动是好的, 只是缺证据。
+    assert store.get("gate-frame") is not None
+    done = ws.sent[-1]
+    assert done["event"] == "agent.done"
+    assert done["reviewRequired"] is True
+    assert any("canvas.audit" in f for f in done["review"]["gate"]["failures"])
+    # 无浏览器附着时不该因 layout/screenshot 被问责。
+    assert done["review"]["gate"]["browserAttached"] is False
+    assert not any("screenshot" in f for f in done["review"]["gate"]["failures"])
+    assert "⚠️" in done["text"]
+    # 收尾前确实向模型追问过 (2 次重试 → 共 4 轮)。
+    assert any(e["event"] == "agent.activity" and "门禁" in e.get("text", "") for e in ws.sent)
+    assert len(fake.messages.calls) == 4
+    assert any("完成门禁未通过" in json.dumps(call["messages"], ensure_ascii=False)
+               for call in fake.messages.calls[2:])
+
+
+def test_write_turn_finishes_on_fresh_clean_audit(store, monkeypatch):
+    """带当前版本的干净 audit → 门禁通过, review 里带上改动节点。"""
+    import asyncio
+    from server.main import run_agent_turn
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+    fake = _patch([_gate_round_one(audit=True), [ev_text("已建区块并通过审计")]])
+    ws = _AcceptPlanWS()
+
+    asyncio.run(run_agent_turn(store, ws, "补一个区块"))
+
+    done = ws.sent[-1]
+    assert done["event"] == "agent.done"
+    assert done["reviewRequired"] is False
+    review = done["review"]
+    assert review["gate"]["required"] is True and review["gate"]["passed"] is True
+    assert "gate-frame" in review["changedNodeIds"]
+    assert review["evidence"]["audit"]["version"] == store.version
+    assert review["evidence"]["audit"]["errors"] == 0
+    assert len(fake.messages.calls) == 2  # 没有触发重试
+    assert any(e["event"] == "turn.state" and e["state"] == "review_ready" for e in ws.sent)
+
+
+def test_audit_taken_before_a_later_write_is_stale(store, monkeypatch):
+    """审计后又改了画布 → 旧证据算过期, 必须重审。"""
+    import asyncio
+    from server.main import run_agent_turn
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+    _patch([
+        _gate_round_one(audit=True),
+        [  # 审计之后又动了一次树 → 证据版本落后
+            ev_tool_start("node.update", 1),
+            ev_tool_json(json.dumps({"nodeId": "gate-frame",
+                                     "props": {"name": "GateFrame v2"}}), 1),
+        ],
+        [ev_text("这次真完了")], [ev_text("这次真完了")], [ev_text("这次真完了")],
+    ])
+    ws = _AcceptPlanWS()
+
+    asyncio.run(run_agent_turn(store, ws, "补一个区块再改名"))
+
+    done = ws.sent[-1]
+    assert done["reviewRequired"] is True
+    assert any("过期" in f for f in done["review"]["gate"]["failures"])
+    assert store.get("gate-frame").name == "GateFrame v2"
 
 
 def test_plan_waits_on_agent_socket_without_canvas_membership(store):
@@ -782,3 +923,4 @@ def test_turn_lock_released_after_failed_turn(store, monkeypatch):
     assert any(
         e["event"] == "turn.state" and e["turnId"] == "turn-2" for e in ws2.sent
     )
+

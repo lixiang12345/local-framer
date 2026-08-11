@@ -560,6 +560,44 @@ function vectorSource(src: string): string {
   return isInlineSvg(src) ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(src)}` : src;
 }
 
+/** Media fallback: a missing or broken asset keeps a composed brand surface
+ *  instead of collapsing the section into an empty grey box. */
+function MediaPlaceholder({ node, reason }: { node: LFNode; reason: "missing" | "failed" }) {
+  const tint = node.style.fills.find((fill) => !fill.gradient && fill.color)?.color;
+  const label = (node.altText || node.name || "Image").trim();
+  return (
+    <div
+      data-media-placeholder={reason}
+      style={{
+        width: "100%",
+        height: "100%",
+        display: "flex",
+        alignItems: "flex-end",
+        background: tint
+          ? `linear-gradient(135deg, ${tint} 0%, rgba(0,0,0,0.28) 100%)`
+          : "linear-gradient(135deg, #33363D 0%, #191B1F 100%)",
+        overflow: "hidden",
+      }}
+    >
+      <span
+        style={{
+          padding: "12px 14px",
+          font: "500 11px/1.35 'Space Grotesk', Inter, system-ui, sans-serif",
+          letterSpacing: "0.08em",
+          textTransform: "uppercase",
+          color: "rgba(255,255,255,0.72)",
+          maxWidth: "100%",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {label}
+      </span>
+    </div>
+  );
+}
+
 const SEMANTIC_TAGS = new Set<string>([
   "div", "section", "header", "footer", "main", "nav", "article", "aside",
   "form", "button", "label", "figure", "figcaption", "span", "p",
@@ -626,6 +664,7 @@ export const NodeView = React.memo(function NodeView({
   const codeState = useCodeOverride(effective.codeOverride, domRef);
   const [interactionHovered, setInteractionHovered] = useState(false);
   const [openOverlayId, setOpenOverlayId] = useState<string | null>(null);
+  const [imageFailed, setImageFailed] = useState(false);
 
   const isSelected = node.id === selectedId;
   const isHovered = node.id === hoveredId;
@@ -648,6 +687,9 @@ export const NodeView = React.memo(function NodeView({
   );
   const isFlex = effective.layout.direction !== "none" && effective.layout.direction !== "grid";
   const isGrid = effective.layout.direction === "grid" && effective.layout.gridColumns > 0;
+
+  // A repaired src must be retried, otherwise the placeholder sticks forever.
+  useEffect(() => { setImageFailed(false); }, [effective.src]);
 
   useEffect(() => {
     if (!isFixedOverlay || effective.backdrop?.blockScroll !== true) return;
@@ -697,13 +739,16 @@ export const NodeView = React.memo(function NodeView({
           height: ["auto", "hug"].includes(effective.frame.heightUnit || "px") ? "auto" : "100%",
         }}>{effective.content}</div>;
   } else if (isImage && effective.src) {
-    inner = (
+    inner = imageFailed ? (
+      <MediaPlaceholder node={effective} reason="failed" />
+    ) : (
       <img
         src={effective.src}
         alt={effective.altText || effective.name}
         loading={isPriorityMedia ? "eager" : "lazy"}
         {...({ fetchpriority: isPriorityMedia ? "high" : "auto" } as Record<string, string>)}
         decoding="async"
+        onError={() => setImageFailed(true)}
         style={{
           width: "100%",
           height: "100%",
@@ -714,6 +759,8 @@ export const NodeView = React.memo(function NodeView({
         draggable={false}
       />
     );
+  } else if (isImage) {
+    inner = <MediaPlaceholder node={effective} reason="missing" />;
   } else if (isVector && effective.src) {
     inner = (
       <img

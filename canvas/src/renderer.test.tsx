@@ -309,6 +309,30 @@ describe("NodeView tree rendering", () => {
     expect(markup).toContain("object-position:right 35%");
   });
 
+  it("renders a branded media placeholder instead of an empty box when an Image has no source", () => {
+    const image = node("city-lane", "Image");
+    image.name = "Cycle lane at dusk";
+    image.style.fills = [{ color: "#E56555", opacity: 1, gradient: null }];
+
+    const markup = renderToStaticMarkup(<NodeView node={image} />);
+
+    expect(markup).toContain('data-media-placeholder="missing"');
+    expect(markup).toContain("Cycle lane at dusk");
+    expect(markup).toContain("#E56555");
+    expect(markup).not.toContain("<img");
+  });
+
+  it("prefers alt text and a neutral surface for an unfilled placeholder", () => {
+    const image = node("hero-shot", "Image");
+    image.name = "hero-shot";
+    image.altText = "Rider crossing a bridge at sunrise";
+
+    const markup = renderToStaticMarkup(<NodeView node={image} />);
+
+    expect(markup).toContain("Rider crossing a bridge at sunrise");
+    expect(markup).toContain("#191B1F");
+  });
+
   it("repeats a CMS template and resolves bound rich text and image variables", () => {
     const title = textNode("card-title", "var(--variable-title)");
     title.type = "RichText";

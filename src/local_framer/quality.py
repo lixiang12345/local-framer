@@ -185,8 +185,26 @@ def audit_tree(tree: NodeTree, layout_report: dict[str, Any] | None = None) -> d
     inter_nodes: list[str] = []
     eyebrow_nodes: list[str] = []
     radius_values: set[float] = set()
+    painted_ancestor_fills = _painted_ancestor_fills(tree.root)
     for node, depth, inherited_background in nodes:
         background = _solid_fill(node) or inherited_background
+
+        container_fill = painted_ancestor_fills.get(id(node))
+        if container_fill is not None and _is_button_like(node):
+            button_fill = _solid_fill(node)
+            if (
+                button_fill is not None
+                and not _has_visible_border(node)
+                and _colors_are_similar(button_fill, container_fill, 0.10)
+            ):
+                issues.append(_issue(
+                    "cta-collides-with-container",
+                    "error",
+                    node,
+                    "Button or CTA uses the same fill as its container, so it is invisible; "
+                    "invert to a contrasting surface (e.g. dark section + accent button, or accent section + light button).",
+                    {"buttonFill": button_fill, "containerFill": container_fill},
+                ))
 
         if node.collectionList:
             collection_ref = node.collectionList.get("collection")
@@ -788,6 +806,21 @@ def _solid_fill(node: Node) -> str | None:
     return _with_alpha(fill.color, opacity)
 
 
+def _colors_are_similar(color: str, other: str, tolerance: float) -> bool:
+    """True when two colors are near-identical (e.g. same accent on same accent)."""
+    a = _parse_color(color)
+    b = _parse_color(other)
+    if a is None or b is None:
+        return False
+    ra, ga, ba = _composite(a, (255, 255, 255))
+    rb, gb, bb = _composite(b, (255, 255, 255))
+    return (
+        abs(ra - rb) <= tolerance * 255
+        and abs(ga - gb) <= tolerance * 255
+        and abs(ba - bb) <= tolerance * 255
+    )
+
+
 def _weight_value(weight: int | str) -> int:
     if isinstance(weight, int):
         return weight
@@ -814,6 +847,48 @@ def _contrast_ratio(foreground: str, background: str | None) -> float | None:
     bg_l = _relative_luminance(bg_rgb)
     lighter, darker = max(fg_l, bg_l), min(fg_l, bg_l)
     return (lighter + 0.05) / (darker + 0.05)
+
+
+def _is_button_like(node: Node) -> bool:
+    """A node acting as a tappable button/CTA surface.
+
+    Conservative: requires an explicit button semantic or a CTA role so ordinary
+    tonal cards (same-color fills on a section) are not misclassified.
+    """
+    if node.htmlTag == "button":
+        return True
+    if node.type in {"Button", "ComponentInstance"}:
+        return True
+    return _matches_role(node, ("cta", "call-to-action", "button", "primary-action", "行动按钮"))
+
+
+def _painted_ancestor_fills(root: Node) -> dict[int, str]:
+    """Map each node to its nearest ancestor's explicitly painted solid fill.
+
+    Unlike `_walk`, this never seeds a synthetic page white, so a white outline
+    button audited as a standalone component recipe has no container to collide
+    with.
+    """
+    fills: dict[int, str] = {}
+
+    def visit(node: Node, ancestor_fill: str | None) -> None:
+        if ancestor_fill is not None:
+            fills[id(node)] = ancestor_fill
+        own = _solid_fill(node)
+        inherited = own if own is not None else ancestor_fill
+        for child in node.children:
+            visit(child, inherited)
+
+    visit(root, None)
+    return fills
+
+
+def _has_visible_border(node: Node) -> bool:
+    """A contrasting outline keeps a same-fill button legible."""
+    if node.style.borderWidth > 0 and node.style.borderColor:
+        return True
+    sides = node.style.borderSides
+    return any(side for side in (sides.top, sides.right, sides.bottom, sides.left))
 
 
 def _parse_color(value: str) -> tuple[int, int, int, float] | None:

@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
 import json
 import math
 import os
@@ -240,22 +242,160 @@ class TurnCoordinator:
         self._seq = 0
         self.turn_id: str | None = None
         self.state: str | None = None
+        self.plan_requested = False
+        self.plan_approved = False
+        self.expected_version: int | None = None
+        self.journal: dict[str, Any] | None = None
+        self.last_journal: dict[str, Any] | None = None
+        self.evidence: dict[str, Any] = _empty_evidence()
+        self.gate_retries = 0
 
     @property
     def busy(self) -> bool:
         return self.turn_id is not None
 
-    def begin(self) -> str:
+    def begin(self, store: Store) -> str:
         if self.turn_id is not None:
             raise RuntimeError("a turn is already active for this project")
         self._seq += 1
         self.turn_id = f"turn-{self._seq}"
         self.state = "preparing"
+        self.plan_requested = False
+        self.plan_approved = False
+        self.expected_version = store.version
+        self.evidence = _empty_evidence()
+        self.gate_retries = 0
+        baseline = store.snapshot()
+        baseline_json = json.dumps(
+            baseline, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        self.journal = {
+            "turnId": self.turn_id,
+            "state": self.state,
+            "baselineVersion": store.version,
+            "baselineHash": hashlib.sha256(baseline_json.encode("utf-8")).hexdigest(),
+            "operations": [],
+        }
         return self.turn_id
 
     def finish(self) -> None:
+        if self.journal is not None:
+            self.journal["state"] = self.state
+            self.journal["evidence"] = copy.deepcopy(self.evidence)
+            self.last_journal = copy.deepcopy(self.journal)
         self.turn_id = None
         self.state = None
+        self.plan_requested = False
+        self.plan_approved = False
+        self.expected_version = None
+        self.journal = None
+        self.evidence = _empty_evidence()
+        self.gate_retries = 0
+
+    def record_operation(
+        self,
+        method: str,
+        params: dict[str, Any],
+        result: Any,
+        *,
+        base_version: int,
+        final_version: int,
+    ) -> None:
+        if self.journal is None:
+            return
+        entry = {
+            "method": method,
+            "params": _bounded_journal_value(params),
+            "result": _bounded_journal_value(result),
+            "baseVersion": base_version,
+            "version": final_version,
+        }
+        self.journal["operations"].append(entry)
+        self.expected_version = final_version
+        self.evidence["mutated"] = True
+        self.evidence["lastMutationVersion"] = final_version
+        self.evidence.setdefault("changedNodeIds", [])
+        for node_id in _changed_node_ids(method, params, result):
+            if node_id not in self.evidence["changedNodeIds"]:
+                self.evidence["changedNodeIds"].append(node_id)
+
+    def record_evidence(self, method: str, result: Any, *, version: int) -> None:
+        """DA-004: remember visual evidence so completion can be gated on it."""
+        if method == "canvas.audit" and isinstance(result, dict):
+            summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+            self.evidence["audit"] = {
+                "version": version,
+                "status": result.get("status"),
+                "errors": int(summary.get("errors") or 0),
+                "codes": [
+                    issue.get("code")
+                    for issue in (result.get("issues") or [])
+                    if isinstance(issue, dict) and issue.get("severity") == "error"
+                ][:20],
+            }
+        elif method == "canvas.getLayout" and isinstance(result, dict):
+            self.evidence["layout"] = {
+                "version": result.get("version"),
+                "currentVersion": result.get("currentVersion"),
+                "breakpointId": result.get("breakpointId"),
+                "stale": result.get("stale") is True,
+                "nodeCount": len(result.get("nodes") or {}),
+            }
+        elif method == "canvas.screenshot":
+            captured = (
+                isinstance(result, dict)
+                and not result.get("error")
+                and isinstance(result.get("imageDataUrl"), str)
+                and result["imageDataUrl"].startswith("data:image/")
+            )
+            self.evidence.setdefault("screenshots", []).append({
+                "version": version,
+                "captured": captured,
+                "nodeId": result.get("nodeId") if isinstance(result, dict) else None,
+                "error": result.get("error") if isinstance(result, dict) else None,
+            })
+
+    def record_rollback(self, version: int | None) -> None:
+        if self.journal is not None:
+            self.journal["rollbackVersion"] = version
+
+
+def _empty_evidence() -> dict[str, Any]:
+    return {
+        "mutated": False,
+        "lastMutationVersion": None,
+        "changedNodeIds": [],
+        "audit": None,
+        "layout": None,
+        "screenshots": [],
+    }
+
+
+def _changed_node_ids(method: str, params: dict[str, Any], result: Any) -> list[str]:
+    """Best-effort changed-node attribution for the turn review card."""
+    found: list[str] = []
+    for candidate in (result, params):
+        if isinstance(candidate, dict):
+            for key in ("nodeId", "id", "parentId"):
+                value = candidate.get(key)
+                if isinstance(value, str) and value:
+                    found.append(value)
+    if method == "canvas.apply_ops":
+        for op in params.get("ops") or []:
+            if isinstance(op, dict):
+                found.extend(_changed_node_ids(str(op.get("method") or ""), op.get("params") or {}, None))
+    return found[:200]
+
+
+def _bounded_journal_value(value: Any, *, limit: int = 4000) -> Any:
+    """Keep the diagnostic journal useful without retaining large model payloads."""
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return {"unserializable": type(value).__name__}
+    if len(encoded) <= limit:
+        return copy.deepcopy(value)
+    return {"truncated": True, "characterCount": len(encoded), "preview": encoded[:limit]}
 
 
 def _turn_coordinator(store: Store) -> TurnCoordinator:
@@ -277,12 +417,152 @@ def _active_turn_id() -> str | None:
     return coordinator.turn_id if coordinator is not None else None
 
 
+_GATE_RETRY_LIMIT = 2
+
+
+def _completion_gate(store: Store) -> dict[str, Any]:
+    """DA-004: a visual turn may only finish on fresh, passing evidence.
+
+    Read-only turns pass untouched. A turn that committed tree changes must show
+    a clean `canvas.audit`, a non-stale `canvas.getLayout`, and a screenshot —
+    each measured at the tree version the turn is about to hand back.
+    """
+    coordinator = _active_coordinator.get()
+    if coordinator is None or coordinator.turn_id is None:
+        return {"passed": True, "required": False, "failures": [], "evidence": _empty_evidence()}
+
+    evidence = coordinator.evidence
+    if not evidence.get("mutated"):
+        return {"passed": True, "required": False, "failures": [], "evidence": evidence}
+
+    version = store.version
+    failures: list[str] = []
+    # Browser evidence is only obtainable while a canvas client is attached.
+    # Headless runs still owe a clean deterministic audit, but must not be blamed
+    # for layout/screenshot evidence the environment cannot produce.
+    browser_attached = bool(_canvas_sockets)
+
+    audit = evidence.get("audit")
+    if not isinstance(audit, dict):
+        failures.append("缺少 canvas.audit — 本回合改动过画布,必须审计后才能收尾。")
+    elif audit.get("version") != version:
+        failures.append(
+            f"canvas.audit 结果已过期 (审计于 v{audit.get('version')}, 当前 v{version}) — 请在最后一次修改后重新 canvas.audit。"
+        )
+    elif audit.get("status") == "incomplete":
+        failures.append("canvas.audit 判定页面未完成 (status=incomplete) — 请补全缺失区块。")
+    elif int(audit.get("errors") or 0) > 0:
+        codes = ", ".join(code for code in (audit.get("codes") or []) if code) or "见 audit 详情"
+        failures.append(f"canvas.audit 仍有 {audit['errors']} 个 error ({codes}) — 必须修复后才能收尾。")
+
+    layout = evidence.get("layout")
+    if not browser_attached:
+        pass
+    elif not isinstance(layout, dict):
+        failures.append("缺少 canvas.getLayout — 需要浏览器真实几何反馈确认没有溢出/错位。")
+    elif layout.get("stale") is True or layout.get("version") != version:
+        failures.append(
+            f"canvas.getLayout 数据不新鲜 (测量于 v{layout.get('version')}, 当前 v{version}) — 等渲染稳定后重新读取。"
+        )
+
+    screenshots = [
+        shot for shot in (evidence.get("screenshots") or [])
+        if isinstance(shot, dict) and shot.get("version") == version and shot.get("captured")
+    ]
+    if browser_attached and not screenshots:
+        failures.append("缺少当前版本的 canvas.screenshot — 收尾前必须自己看一眼渲染结果。")
+
+    return {
+        "passed": not failures,
+        "required": True,
+        "failures": failures,
+        "evidence": evidence,
+        "version": version,
+        "browserAttached": browser_attached,
+    }
+
+
+def _gate_retry_message(gate: dict[str, Any]) -> str:
+    lines = "\n".join(f"- {failure}" for failure in gate["failures"])
+    return (
+        "[完成门禁未通过 — 本回合尚不能结束。服务端要求视觉回合必须带新鲜证据。\n"
+        f"{lines}\n"
+        "现在请直接调用缺失的工具补齐证据（改动后需重新 audit/getLayout/screenshot），不要只用文字声明已完成。]"
+    )
+
+
+async def _finish_turn_with_gate(
+    store: Store,
+    ws: WebSocket,
+    final_text: str,
+    messages: list[dict[str, Any]],
+) -> bool:
+    """Emit `review_ready` + `agent.done`, or ask for one more evidence pass.
+
+    Returns True when the turn is finished. Returns False when the caller should
+    keep looping because a structured retry was injected into `messages`.
+    """
+    coordinator = _active_coordinator.get()
+    gate = _completion_gate(store)
+    if not gate["passed"]:
+        retries = coordinator.gate_retries if coordinator is not None else _GATE_RETRY_LIMIT
+        if retries < _GATE_RETRY_LIMIT:
+            if coordinator is not None:
+                coordinator.gate_retries = retries + 1
+            await _send_agent_event(
+                ws,
+                "agent.activity",
+                turnId=_active_turn_id(),
+                text="完成门禁未通过,要求补齐视觉证据",
+            )
+            messages.append({"role": "user", "content": _gate_retry_message(gate)})
+            return False
+
+    evidence = gate["evidence"]
+    review = {
+        "turnId": _active_turn_id(),
+        "version": store.version,
+        "baselineVersion": (coordinator.journal or {}).get("baselineVersion") if coordinator else None,
+        "changedNodeIds": (evidence.get("changedNodeIds") or [])[:200],
+        "evidence": {
+            "audit": evidence.get("audit"),
+            "layout": evidence.get("layout"),
+            "screenshots": len(evidence.get("screenshots") or []),
+        },
+        "gate": {
+            "required": gate["required"],
+            "passed": gate["passed"],
+            "failures": gate["failures"],
+            "browserAttached": gate.get("browserAttached"),
+        },
+    }
+    await _transition_turn(ws, "review_ready", version=store.version, review=review)
+    text = final_text
+    if not gate["passed"]:
+        text = (
+            f"{final_text}\n\n⚠️ 完成门禁未通过,本回合需人工复核:\n"
+            + "\n".join(f"- {failure}" for failure in gate["failures"])
+        )
+    await _send_agent_event(
+        ws,
+        "agent.done",
+        text=text,
+        version=store.version,
+        turnId=_active_turn_id(),
+        reviewRequired=not gate["passed"],
+        review=review,
+    )
+    return True
+
+
 async def _transition_turn(ws: WebSocket, state: str, **data: Any) -> None:
     """Emit a lifecycle transition for the active turn; no-op outside a turn."""
     coordinator = _active_coordinator.get()
     if coordinator is None or coordinator.turn_id is None:
         return
     coordinator.state = state
+    if coordinator.journal is not None:
+        coordinator.journal["state"] = state
     await _send_agent_event(
         ws, "turn.state", turnId=coordinator.turn_id, state=state, **data
     )
@@ -296,10 +576,99 @@ async def _transition_turn_safe(ws: WebSocket, state: str, **data: Any) -> None:
         pass
 
 
+_AGENT_MUTATING_METHODS = {
+    "node.create", "node.update", "node.delete", "node.clone", "node.reorder",
+    "component.insert", "component.create", "variant.set", "variant.define",
+    "design.animate", "design.interaction", "design.applyTokens", "design.brief.set",
+    "page.create", "page.rename", "page.remove", "breakpoint.set",
+    "breakpoint.override.set", "breakpoint.grid.set", "breakpoint.grid.clear",
+    "breakpoint.create", "icon.insert", "assets.insertImage", "selection.set",
+    "cms.collection.upsert", "cms.item.upsert", "history.undo", "history.redo",
+    "history.rollback_turn", "canvas.apply_ops",
+}
+
+_PLAN_FREE_AGENT_METHODS = {
+    "selection.set", "breakpoint.set", "history.undo", "history.redo",
+    "history.rollback_turn", "design.brief.set", "cms.item.upsert", "variant.set",
+}
+
+_COSMETIC_UPDATE_PREFIXES = (
+    "style.", "content", "altText", "objectFit", "objectPosition",
+    "fontVariationSettings.", "name",
+)
+
+
+def _is_plan_free_agent_write(store: Store, method: str, params: dict[str, Any]) -> bool:
+    if method in _PLAN_FREE_AGENT_METHODS:
+        return True
+    if method == "design.animate":
+        return params.get("nodeId") in store.selection
+    if method == "node.update":
+        node_id = params.get("nodeId")
+        props = params.get("props")
+        return (
+            isinstance(node_id, str)
+            and node_id in store.selection
+            and isinstance(props, dict)
+            and bool(props)
+            and all(
+                any(key == prefix or key.startswith(prefix) for prefix in _COSMETIC_UPDATE_PREFIXES)
+                for key in props
+            )
+        )
+    if method == "canvas.apply_ops":
+        ops = params.get("ops")
+        return (
+            isinstance(ops, list)
+            and bool(ops)
+            and all(
+                isinstance(op, dict)
+                and isinstance(op.get("method"), str)
+                and _is_plan_free_agent_write(
+                    store, op["method"], op.get("params") if isinstance(op.get("params"), dict) else {}
+                )
+                for op in ops
+            )
+        )
+    return False
+
+
+def _enforce_agent_write_gate(store: Store, method: str, params: dict[str, Any]) -> None:
+    if method not in _AGENT_MUTATING_METHODS:
+        return
+    coordinator = _active_coordinator.get()
+    project_coordinator = _turn_coordinator(store)
+    if (
+        project_coordinator.busy
+        and coordinator is not project_coordinator
+        and method != "selection.set"
+    ):
+        raise CommandError(
+            -32022,
+            f"Agent 回合 {project_coordinator.turn_id} 正在修改画布，请等待审阅或停止该回合后再编辑。",
+        )
+    if coordinator is None or coordinator.turn_id is None:
+        return
+    if coordinator.expected_version != store.version:
+        raise CommandError(
+            -32021,
+            "回合执行期间画布版本已变化。为避免覆盖其他修改，本轮已停止并将回滚。",
+        )
+    if not coordinator.plan_approved and not _is_plan_free_agent_write(store, method, params):
+        raise CommandError(
+            -32020,
+            "该结构性或全局改动需要先调用 design.plan，并等待用户接受后才能执行。",
+        )
+
+
 async def _execute_command(store: Store, method: str, params: dict) -> Any:
     """Keep network-backed read tools from blocking the canvas event loop."""
+    _enforce_agent_write_gate(store, method, params)
+    version_before = store.version
     if method == "canvas.screenshot":
-        return await _capture_screenshot(store, params)
+        result = await _capture_screenshot(store, params)
+        _record_turn_evidence(store, method, result)
+        return result
     if method == "assets.searchImages":
         try:
             result = await asyncio.wait_for(
@@ -313,7 +682,34 @@ async def _execute_command(store: Store, method: str, params: dict) -> Any:
         return result
     result = execute(store, method, params)
     _track_recent(store, method, params, result)
+    _record_turn_evidence(store, method, result)
+    coordinator = _active_coordinator.get()
+    if (
+        coordinator is not None
+        and coordinator.turn_id is not None
+        and method in _AGENT_MUTATING_METHODS
+        and store.version != version_before
+    ):
+        coordinator.record_operation(
+            method,
+            params,
+            result,
+            base_version=version_before,
+            final_version=store.version,
+        )
     return result
+
+
+_EVIDENCE_METHODS = frozenset({"canvas.audit", "canvas.getLayout", "canvas.screenshot"})
+
+
+def _record_turn_evidence(store: Store, method: str, result: Any) -> None:
+    if method not in _EVIDENCE_METHODS:
+        return
+    coordinator = _active_coordinator.get()
+    if coordinator is None or coordinator.turn_id is None:
+        return
+    coordinator.record_evidence(method, result, version=store.version)
 
 
 def get_store() -> Store:
@@ -499,6 +895,11 @@ async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
     registry. Returning early here would silently turn Plan mode into an
     advisory prompt.
     """
+    coordinator = _active_coordinator.get()
+    if coordinator is not None:
+        coordinator.plan_requested = True
+        if coordinator.journal is not None:
+            coordinator.journal["plan"] = _bounded_journal_value(plan)
     await _send_agent_event(ws, "canvas.plan_request", plan=plan)
     await _transition_turn(ws, "awaiting_plan")
     budget = _agent_turn_budget.get()
@@ -518,9 +919,15 @@ async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
                 continue
             decision = reply.get("decision")
             if decision == "accept":
+                if coordinator is not None:
+                    coordinator.plan_approved = True
+                    if coordinator.journal is not None:
+                        coordinator.journal["planDecision"] = "accept"
                 await _transition_turn(ws, "executing")
                 return
             if decision == "reject":
+                if coordinator is not None and coordinator.journal is not None:
+                    coordinator.journal["planDecision"] = "reject"
                 raise _PlanRejected(str(reply.get("reason") or "用户拒绝了方案"))
     finally:
         if budget is not None:
@@ -1320,7 +1727,7 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
         )
         return
 
-    turn_id = coordinator.begin()
+    turn_id = coordinator.begin(store)
     coordinator_token = _active_coordinator.set(coordinator)
     budget = _AgentTurnBudget(_AGENT_TURN_TIMEOUT)
     budget_token = _agent_turn_budget.set(budget)
@@ -1331,6 +1738,7 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
     async def recover_failed_turn() -> int | None:
         """Restore the turn baseline and converge every canvas client."""
         version = store.rollback_turn()
+        coordinator.record_rollback(version)
         if version is not None:
             await _broadcast_snapshot_await(store)
         return version
@@ -1698,14 +2106,8 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, im
                                  "content": "[上一轮没有输出。现在必须直接调用写工具，不要重复计划或搜索。]"})
             continue  # 空输出重试,由 max_turns 兜底
         messages.append({"role": "assistant", "content": final_text})
-        await _transition_turn(ws, "review_ready", version=store.version)
-        await _send_agent_event(
-            ws,
-            "agent.done",
-            text=final_text,
-            version=store.version,
-            turnId=_active_turn_id(),
-        )
+        if not await _finish_turn_with_gate(store, ws, final_text, messages):
+            continue
         return
 
     await _transition_turn(ws, "review_ready", version=store.version)
@@ -1951,14 +2353,8 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str,
                 messages.append({"role": "user", "content": retry_instruction})
             continue
         messages.append({"role": "assistant", "content": final_text})
-        await _transition_turn(ws, "review_ready", version=store.version)
-        await _send_agent_event(
-            ws,
-            "agent.done",
-            text=final_text,
-            version=store.version,
-            turnId=_active_turn_id(),
-        )
+        if not await _finish_turn_with_gate(store, ws, final_text, messages):
+            continue
         return
 
     await _transition_turn(ws, "review_ready", version=store.version)

@@ -465,6 +465,158 @@ def test_flags_unresolved_recipe_copy_generated_dash_and_inter_after_brief():
     assert "generic-default-font" in codes
 
 
+def test_flags_cta_that_matches_container_fill():
+    cta = Node(
+        id="cta-button",
+        type="Frame",
+        name="Reserve a ride",
+        htmlTag="button",
+        frame=Rect(width=200, height=56),
+        style=Style(fills=[Fill(color="#E56555")]),
+        children=[_text("cta-label", "Reserve a ride", color="#171918")],
+    )
+    section = Node(
+        id="test-ride-cta",
+        type="Frame",
+        name="Test Ride CTA",
+        frame=Rect(width=1440, height=420, widthUnit="fill"),
+        style=Style(fills=[Fill(color="#E56555")]),
+        children=[_text("cta-title", "Feel it", color="#F3F4F1"), cta],
+    )
+    tree = _tree([section])
+    tree.designBrief = DesignBrief(
+        objective="Launch the product",
+        audience="Urban riders",
+        brand="VELA",
+        pageType="Product landing page",
+        visualDirection="Industrial editorial",
+    )
+
+    report = audit_tree(tree)
+    issue = next(issue for issue in report["issues"] if issue["code"] == "cta-collides-with-container")
+
+    assert issue["severity"] == "error"
+    assert issue["nodeId"] == "cta-button"
+    assert issue["details"]["buttonFill"] == "#E56555"
+    assert issue["details"]["containerFill"] == "#E56555"
+
+
+def test_accent_button_on_dark_section_is_not_a_collision():
+    cta = Node(
+        id="cta-button",
+        type="Frame",
+        name="Book a test ride",
+        htmlTag="button",
+        frame=Rect(width=200, height=56),
+        style=Style(fills=[Fill(color="#E56555")]),
+        children=[_text("cta-label", "Book a test ride", color="#F3F4F1")],
+    )
+    section = Node(
+        id="dark-cta",
+        type="Frame",
+        name="Hero CTA",
+        frame=Rect(width=1440, height=420, widthUnit="fill"),
+        style=Style(fills=[Fill(color="#171918")]),
+        children=[cta],
+    )
+    tree = _tree([section])
+    tree.designBrief = DesignBrief(
+        objective="Launch the product",
+        audience="Urban riders",
+        brand="VELA",
+        pageType="Product landing page",
+        visualDirection="Industrial editorial",
+    )
+
+    report = audit_tree(tree)
+
+    assert not any(
+        issue["code"] == "cta-collides-with-container"
+        for issue in report["issues"]
+    )
+
+
+def test_tonal_card_that_matches_section_is_not_misclassified_as_collision():
+    card = Node(
+        id="info-card",
+        type="Frame",
+        name="Ride principles card",
+        frame=Rect(width=320, height=280),
+        style=Style(fills=[Fill(color="#F3F4F1")]),
+    )
+    section = Node(
+        id="principles",
+        type="Frame",
+        name="Ride Principles",
+        frame=Rect(width=1440, height=600, widthUnit="fill"),
+        style=Style(fills=[Fill(color="#F3F4F1")]),
+        children=[card],
+    )
+    tree = _tree([section])
+
+    report = audit_tree(tree)
+
+    assert not any(
+        issue["code"] == "cta-collides-with-container"
+        for issue in report["issues"]
+    )
+
+
+def test_outline_button_on_matching_surface_is_legible_and_not_flagged():
+    cta = Node(
+        id="ghost-button",
+        type="Frame",
+        name="Learn more",
+        htmlTag="button",
+        frame=Rect(width=180, height=48),
+        style=Style(
+            fills=[Fill(color="#FFFFFF")],
+            borderColor="#D8D8D8",
+            borderWidth=1,
+        ),
+    )
+    section = Node(
+        id="light-band",
+        type="Frame",
+        name="Detail band",
+        frame=Rect(width=1440, height=320, widthUnit="fill"),
+        style=Style(fills=[Fill(color="#FFFFFF")]),
+        children=[cta],
+    )
+
+    report = audit_tree(_tree([section]))
+
+    assert not any(
+        issue["code"] == "cta-collides-with-container"
+        for issue in report["issues"]
+    )
+
+
+def test_standalone_button_recipe_has_no_synthetic_page_container():
+    button = Node(
+        id="btn",
+        type="Component",
+        name="Button/Secondary",
+        htmlTag="button",
+        frame=Rect(width=160, height=44),
+        style=Style(fills=[Fill(color="#FFFFFF")]),
+    )
+
+    report = audit_tree(NodeTree(
+        root=button,
+        breakpoints=[
+            Breakpoint(id="desktop", name="Desktop", width=1440),
+            Breakpoint(id="tablet", name="Tablet", width=768),
+            Breakpoint(id="mobile", name="Mobile", width=390),
+        ],
+    ))
+
+    assert not any(
+        issue["code"] == "cta-collides-with-container"
+        for issue in report["issues"]
+    )
+
+
 def test_flags_missing_image_alt_and_horizontal_band_dominance():
     def section(node_id: str, direction: str) -> Node:
         return Node(
