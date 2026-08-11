@@ -57,7 +57,7 @@ def framer_document() -> dict:
                                             "alignment": "center", "distribution": "center"},
                             "children": [
                                 text("h1", "Headline", "Design at the speed of thought",
-                                     72, "#FFFFFF", 900, 88, weight=700),
+                                     72, "#FFFFFF", 900, 176, weight=700),
                                 text("sub", "Subtitle",
                                      "Ship beautiful product pages with an AI design agent.",
                                      24, "#B0B0B0", 700, 36),
@@ -135,7 +135,7 @@ def figma_document() -> dict:
                         "primaryAxisAlignItems": "CENTER",
                         "children": [
                             text("h1", "Headline", "Design at the speed of thought", 72,
-                                 [255, 255, 255], 900, 88, weight=700),
+                                 [255, 255, 255], 900, 176, weight=700),
                             text("sub", "Subtitle",
                                  "Ship beautiful product pages with an AI design agent.",
                                  24, [176, 176, 176], 700, 36),
