@@ -306,6 +306,27 @@
       }
     },
     {
+      "name": "canvas.screenshot",
+      "description": "截取当前画布渲染为图片 (多模态反馈):先看 layout 报告,再用此工具验证视觉效果。nodeId 可选。",
+      "params": {
+        "type": "object",
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "description": "可选:截取该节点 (含子树);省略则截取整个页面根。"
+          },
+          "maxWidth": {
+            "type": "integer",
+            "minimum": 320,
+            "maximum": 2048,
+            "default": 1280,
+            "description": "可选:输出最大宽度 (像素),越小越省 token。"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "canvas.styles",
       "description": "返回画布当前实际使用的样式统计 (颜色/字体/字号/圆角/间距),新样式应优先复用这些值。",
       "params": {

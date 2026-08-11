@@ -65,6 +65,11 @@ def canvas_audit() -> dict[str, Any]:
     return _command("canvas.audit")
 
 
+@_reg("canvas_screenshot", "截取画布渲染截图 — 需要浏览器画布连接, 在无连接的同步执行环境返回降级提示")
+def canvas_screenshot(nodeId: str | None = None) -> dict[str, Any]:
+    return _command("canvas.screenshot", {"nodeId": nodeId} if nodeId else {})
+
+
 @_reg("canvas_styles", "统计画布风格 (色板/字体/字号/圆角分布)")
 def canvas_styles() -> dict[str, Any]:
     return _command("canvas.styles")

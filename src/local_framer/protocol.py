@@ -183,6 +183,16 @@ def _get_node(store: Store, params: dict) -> dict:
     return node.model_dump()
 
 
+@_register("canvas.screenshot")
+def _screenshot_stub(store: Store, params: dict) -> dict:
+    """canvas.screenshot 是 server/ws 通道的异步方法 (需要浏览器连接回传截图)。
+    同步执行路径给出明确降级响应, 而不是未知方法错误。"""
+    raise CommandError(
+        -32000,
+        "canvas.screenshot 需要画布连接 (浏览器渲染), 请通过 WebSocket 画布或 server 通道使用; 当前同步执行环境无法截图。",
+    )
+
+
 @_register("canvas.audit")
 def _audit_canvas(store: Store, params: dict) -> dict:
     from .quality import audit_tree
