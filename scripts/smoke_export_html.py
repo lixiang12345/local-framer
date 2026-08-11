@@ -8,7 +8,8 @@
   - 画布节点已渲染 (data-node-type 存在)
   - 导出按钮点击后产生 .html 下载
   - 产物内联样式含关键属性 (justify-content 等, 驼峰失效回归)
-  - 无 <script> / data-node 痕迹 / 视口 translate+scale transform 污染
+  - Framer 对齐产物: 含 hydration 数据 JSON + 内联运行时 (data-node-id 保留供定位)
+  - 无视口 translate+scale transform 污染
 """
 import argparse
 import asyncio
@@ -122,8 +123,10 @@ async def main() -> int:
             "含 flex-direction": "flex-direction:" in html,
             "含 background-color": "background-color:" in html,
             "含 font-family": "font-family:" in html,
-            "无 <script> (自包含)": "<script" not in html,
-            "无 data-node 痕迹": "data-node" not in html,
+            "含 hydration 数据 JSON (lf-hydration-data)": "lf-hydration-data" in html,
+            "含内联运行时 (Framer 对齐产物)": "IntersectionObserver" in html and "addEventListener" in html,
+            "含动画 keyframes (产物可播放动画)": "@keyframes lf-fade-in" in html,
+            "保留 data-node-id (运行时定位锚点)": "data-node-id" in html,
             "无视口 translate+scale 污染": "translate(" not in html or "scale(" not in html,
             "样式内联元素数 > 5": len(styles) > 5,
         }

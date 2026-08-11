@@ -66,6 +66,8 @@ interface Props {
   onStartTextEdit: (node: LFNode) => void;
   onCommitTextEdit: (nodeId: string, content: string) => void;
   onCancelTextEdit: () => void;
+  /** 导出模式: 渲染全部 overlay (隐藏) 供产物运行时开合 */
+  exportOverlays?: boolean;
 }
 
 export function Viewport({
@@ -73,6 +75,7 @@ export function Viewport({
   onSelect, onToggleSelect, onSelectMany, onHover,
   onNodeDragStart, onNodeDragMove, onNodeDragCommit, onBackgroundClick, onLayoutReport,
   onStartTextEdit, onCommitTextEdit, onCancelTextEdit,
+  exportOverlays = false,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [view, setViewState] = useState<ViewState>(viewRef.current);
@@ -715,7 +718,7 @@ export function Viewport({
       }}
     >
       <div style={worldStyle}>
-        <NodeView node={viewRoot ?? root} collections={collections} onSelect={handleNodeClick} onDragStart={beginNodeDrag} selectedId={selectedId} hoveredId={hoveredId} activityNodeIds={activityNodeIds} />
+        <NodeView node={viewRoot ?? root} collections={collections} onSelect={handleNodeClick} onDragStart={beginNodeDrag} selectedId={selectedId} hoveredId={hoveredId} activityNodeIds={activityNodeIds} exportOverlays={exportOverlays} />
       </div>
 
       {gridLines}

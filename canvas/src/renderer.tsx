@@ -596,6 +596,8 @@ interface Props {
   activityNodeIds?: string[];
   forceSubmit?: boolean;
   onDismissOverlay?: () => void;
+  /** 导出模式: 渲染全部 overlay 但隐藏 (data-lf-overlay), 供产物运行时开合。 */
+  exportOverlays?: boolean;
 }
 
 export const NodeView = React.memo(function NodeView({
@@ -610,6 +612,7 @@ export const NodeView = React.memo(function NodeView({
   activityNodeIds,
   forceSubmit = false,
   onDismissOverlay,
+  exportOverlays = false,
 }: Props) {
   // 变体覆盖:当前 variant 不为 default 时,合并 overrides 到节点
   let effective = resolveVariant(node);
@@ -833,9 +836,13 @@ export const NodeView = React.memo(function NodeView({
         ].join(", "),
       } : {}),
       cursor: effective.style.cursor || (effective.href ? "pointer" : "default"),
+      // 导出模式: RelativeOverlay 隐藏 (FixedOverlay 的 wrapper 已处理)
+      ...(exportOverlays && effective.type === "RelativeOverlay" ? { visibility: "hidden" } : {}),
     },
     role: effective.semanticRole || undefined,
     "aria-label": effective.ariaLabel || undefined,
+    // 导出模式: RelativeOverlay 根节点标记
+    ...(exportOverlays && effective.type === "RelativeOverlay" ? { "data-lf-overlay": "flex" } : {}),
     onMouseEnter: effective.interaction ? () => setInteractionHovered(true) : undefined,
     onMouseLeave: effective.interaction ? () => setInteractionHovered(false) : undefined,
     onClick: (ev: React.MouseEvent<HTMLElement>) => {
@@ -901,9 +908,10 @@ export const NodeView = React.memo(function NodeView({
           activityNodeIds={activityNodeIds}
           forceSubmit={effective.formSubmitButtonId === c.id}
           onDismissOverlay={onDismissOverlay}
+          exportOverlays={exportOverlays}
         />
       ))}
-      {overlayChildren.filter((child) => child.id === openOverlayId).map((c) => (
+      {(exportOverlays ? overlayChildren : overlayChildren.filter((child) => child.id === openOverlayId)).map((c) => (
         <NodeView
           key={c.id}
           node={c}
@@ -915,6 +923,7 @@ export const NodeView = React.memo(function NodeView({
           hoveredId={hoveredId}
           activityNodeIds={activityNodeIds}
           onDismissOverlay={() => setOpenOverlayId(null)}
+          exportOverlays={exportOverlays}
         />
       ))}
     </>
@@ -992,6 +1001,7 @@ export const NodeView = React.memo(function NodeView({
     return (
       <div
         data-overlay-backdrop-for={effective.id}
+        {...(exportOverlays ? { "data-lf-overlay": "grid" } : {})}
         style={{
           position: "fixed",
           inset: 0,
@@ -1001,6 +1011,7 @@ export const NodeView = React.memo(function NodeView({
           padding: effective.floatingCollisionPadding ?? 16,
           background: effective.backdrop?.fill || "rgba(0,0,0,0.6)",
           boxSizing: "border-box",
+          ...(exportOverlays ? { visibility: "hidden" } : {}),
         }}
         onPointerDown={(ev) => ev.stopPropagation()}
         onClick={(ev) => {

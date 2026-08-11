@@ -41,6 +41,8 @@ export function App() {
   const [activeBp, setActiveBp] = useState("desktop");
   const [activeTab, setActiveTab] = useState("chat");
   const [activityNodeIds, setActivityNodeIds] = useState<string[]>([]);
+  // 导出模式: 渲染全部 overlay (隐藏) 供产物运行时开合
+  const [exportOverlays, setExportOverlays] = useState(false);
   // P1: 多选 + 画布内文本编辑
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -608,9 +610,16 @@ export function App() {
   const handleExport = useCallback(() => {
     const host = screenshotHostRef.current;
     if (!host) return;
-    import("./exportHtml").then(({ exportPageHtml }) =>
-      exportPageHtml(host, viewRoot?.name ?? (renderedTree?.name || "page")),
-    );
+    // 导出模式: 先让所有 overlay 渲染进 DOM (隐藏), 再捕获快照, 完成后复位。
+    setExportOverlays(true);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        import("./exportHtml").then(({ exportPageHtml }) => {
+          exportPageHtml(host, viewRoot?.name ?? (renderedTree?.name || "page"), viewRoot ?? renderedTree ?? null);
+          setExportOverlays(false);
+        });
+      });
+    });
   }, [renderedTree, viewRoot]);
 
   return (
@@ -693,6 +702,7 @@ export function App() {
               onStartTextEdit={startTextEdit}
               onCommitTextEdit={commitTextEdit}
               onCancelTextEdit={cancelTextEdit}
+              exportOverlays={exportOverlays}
             />
           )}
         </div>

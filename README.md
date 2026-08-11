@@ -104,7 +104,7 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 - **Plan mode** — Agent 做复杂改动前先提交方案, 经用户接受后才执行; 拒绝自动回滚本轮
 - **自动组件化** — 检测到相似兄弟结构时提议合并为组件, 一键转换 (保序替换为实例)
 - **多页面路由** — root 顶层子树即页面, 顶栏切换/新建/删除; 每页可独立编辑
-- **静态 HTML 导出** — 把当前页面渲染捕获为自包含静态 HTML 文件 (内联计算样式, 无 JS 依赖)
+- **Framer 对齐的 HTML 导出** — 捕获当前页面为自包含单文件 HTML (内联计算样式 + 内联 hydration 运行时): 导出后 codeOverride / hover-tap 交互 / 入场动画 / overlay 弹层全部真实可运行 (WAAPI 动画 + 事件委托, 零外部依赖, 可离线打开)
 - **参考图多模态** — 面板可附参考图 (自动降采样 ≤1536px), OpenAI/Anthropic 双通道图像输入
 - **变体动画过渡** — 切换 variant 时节点平滑过渡 (位置/尺寸/颜色 320ms)
 - **MCP server** — `python -m src.local_framer.mcp_server` 把画布暴露为 37 个 MCP 工具 (stdio), 与 Web 端同一协议
@@ -155,7 +155,8 @@ LF_STATE=canvas/state.empty.json .venv/bin/python -m src.local_framer.mcp_server
 | --- | --- | --- |
 | `scripts/smoke_agent_e2e.py` | 真实模型端到端: activity/tool/done 事件流 + 画布节点断言 | 后端 8177 + `.env` 真实模型 |
 | `scripts/smoke_agent_plan.py` | 真实模型 Plan mode: 模型提交 design.plan → 自动接受 → 继续执行 | 同上 (建议独立 `LF_STATE`) |
-| `scripts/smoke_export_html.py` | 浏览器导出保真: CDP 真实点击导出按钮, 9 项断言 (内联样式/无污染/自包含) | 后端 + 本机 Chrome |
+| `scripts/smoke_export_html.py` | 浏览器导出保真: CDP 真实点击导出按钮, 断言内联样式/hydration 运行时/动画 keyframes/data-node-id 锚点/无视口污染 | 后端 + 本机 Chrome |
+| `scripts/smoke_export_hydration.py` | 导出产物交互验证: headless Chrome 打开产物, 验证 codeOverride 点击切换/交互 hover/overlay 弹层/WAAPI 入场动画 12 项断言 | 后端 + 本机 Chrome |
 | `scripts/smoke_agent_error.py` | 错误路径: 无 key 时应收到 `agent.error` 而非挂死 | 后端 (不设 key) |
 
 ```bash
