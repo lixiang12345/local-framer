@@ -1,5 +1,6 @@
 // 组件库面板:M5 — 列出 + 插入组件 + 从选区提升。
 import React, { useCallback, useEffect, useState } from "react";
+import { IconComponent, IconPlus } from "./Icons";
 
 interface CompInfo { id: string; name: string; description: string; }
 
@@ -14,6 +15,7 @@ export function ComponentsPanel({ clientCommand, selectedId, fill }: Props) {
   const [comps, setComps] = useState<CompInfo[]>([]);
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
+  const [open, setOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     const r = await clientCommand("component.list", {}) as { components: CompInfo[] };
@@ -35,38 +37,49 @@ export function ComponentsPanel({ clientCommand, selectedId, fill }: Props) {
       meta: { description: desc.trim() || `自定义组件: ${n}` },
     });
     setName(""); setDesc("");
+    setOpen(false);
     refresh();
   };
 
   return (
-    <div style={{
-      borderTop: fill ? "none" : "1px solid var(--panel-border)",
-      padding: "0 12px 8px",
-      ...(fill ? { flex: 1, minHeight: 0, overflowY: "auto" } : { minHeight: 140 }),
-    }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 0" }}>
-        <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase" }}>组件</span>
-        <button className="tool-btn" style={{ fontSize: 10, padding: "1px 8px" }}
-          onClick={promote} disabled={!selectedId} title="把当前选区提升为组件">
-          + 提升
+    <div className={"panel right in-tab" + (fill ? "" : " short")}>
+      <div className="panel-head">
+        <span className="title">组件</span>
+        <button className="tool-btn mini" disabled={!selectedId}
+          onClick={() => setOpen((v) => !v)}
+          title={selectedId ? "把当前选区提升为组件" : "先在画布上选中一个节点"}>
+          <IconPlus size={11} /> 提升
         </button>
       </div>
 
-      {comps.map((c) => (
-        <div key={c.id}
-          style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0", fontSize: 12, cursor: "pointer" }}
-          onClick={() => insert(c.id)}
-          title={c.description}
-        >
-          <span style={{ color: "var(--accent)", fontWeight: 600, minWidth: 16 }}>◈</span>
-          <span style={{ flex: 1 }}>{c.name}</span>
-          <span style={{ fontSize: 10, color: "var(--text-dim)", opacity: 0.7 }}>{c.description?.slice(0, 20)}</span>
+      {/* 提升表单:原来 name/desc 两个 state 没有任何输入框, 提升出来的组件永远叫 custom */}
+      {open && selectedId && (
+        <div className="promote-form">
+          <input type="text" value={name} placeholder="组件名,如 Pricing Card"
+            onChange={(e) => setName(e.target.value)} autoFocus />
+          <input type="text" value={desc} placeholder="说明(可选)"
+            onChange={(e) => setDesc(e.target.value)} />
+          <div className="actions">
+            <button className="tool-btn primary" onClick={promote}>提升为组件</button>
+            <button className="tool-btn" onClick={() => setOpen(false)}>取消</button>
+          </div>
         </div>
-      ))}
+      )}
+
+      <div className="comp-list">
+        {comps.map((c) => (
+          <button key={c.id} className="comp-row" onClick={() => insert(c.id)} title={c.description}>
+            <span className="ic"><IconComponent size={13} /></span>
+            <span className="nm">{c.name}</span>
+            <span className="ds">{c.description}</span>
+          </button>
+        ))}
+      </div>
 
       {comps.length === 0 && (
-        <div style={{ fontSize: 11, color: "var(--text-dim)", padding: "6px 0", textAlign: "center" }}>
-          暂无组件 — 选中节点后点"+ 提升"
+        <div className="empty-hint">
+          还没有组件。
+          <br />在画布上选中一个节点,点右上角「提升」把它变成可复用组件。
         </div>
       )}
     </div>

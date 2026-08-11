@@ -5,7 +5,7 @@ import React from "react";
 export interface RightTab {
   id: string;
   label: string;
-  icon: string;
+  icon: React.ReactNode;
   /** 非激活时显示小圆点,提示有内容待查看 */
   dot?: boolean;
   panel: React.ReactNode;

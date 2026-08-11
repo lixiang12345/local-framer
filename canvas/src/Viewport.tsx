@@ -11,6 +11,7 @@ import { NodeView } from "./renderer";
 import { snapWorld, type WorldRect } from "./snap";
 import { findNode } from "./nodes";
 import { buildWorldRectCache } from "./culling";
+import { IconFit, IconZoomIn, IconZoomOut } from "./Icons";
 
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 8;
@@ -243,6 +244,37 @@ export function Viewport({
     const rect = containerRef.current!.getBoundingClientRect();
     zoomAt(ev.clientX - rect.left, ev.clientY - rect.top, Math.exp(-ev.deltaY * 0.002));
   }, [zoomAt]);
+
+  /** 按钮缩放以视口中心为锚点, 视觉上内容不会往一边跑。 */
+  const zoomAtCenter = useCallback((factor: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    zoomAt((rect?.width ?? 0) / 2, (rect?.height ?? 0) / 2, factor);
+  }, [zoomAt]);
+
+  const resetZoom = useCallback(() => {
+    setView((v) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      const cx = (rect?.width ?? 0) / 2;
+      const cy = (rect?.height ?? 0) / 2;
+      const k = 1 / v.scale;
+      return { x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k, scale: 1 };
+    });
+  }, [setView]);
+
+  /** 让当前查看的页面完整落进视口, 留一点边距。 */
+  const fitToWindow = useCallback(() => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const target = viewRoot ?? root;
+    if (!rect || !target) return;
+    const w = target.frame.width || 1440;
+    const h = target.frame.height || 900;
+    const scale = clampScale(Math.min((rect.width - 64) / w, (rect.height - 64) / h));
+    setView(() => ({
+      x: (rect.width - w * scale) / 2 - (target.frame.x || 0) * scale,
+      y: Math.max(24, (rect.height - h * scale) / 2) - (target.frame.y || 0) * scale,
+      scale,
+    }));
+  }, [root, setView, viewRoot]);
 
   // 容器局部屏幕坐标 → 世界坐标
   const toWorld = useCallback((rect: DOMRect): WorldRect => {
@@ -712,8 +744,9 @@ export function Viewport({
       onContextMenu={(ev) => ev.preventDefault()}
       style={{
         flex: 1, position: "relative", overflow: "hidden", outline: "none",
-        backgroundImage: "radial-gradient(#d4d4d8 1px, transparent 1px)",
-        backgroundSize: "24px 24px",
+        // 点阵要低对比:原来是 #d4d4d8 的亮点, 在深色画布上像一层噪点
+        backgroundImage: "radial-gradient(rgba(255,255,255,0.07) 1px, transparent 1px)",
+        backgroundSize: "22px 22px",
         cursor: pan.current ? "grabbing" : spaceDown.current ? "grab" : "default",
       }}
     >
@@ -732,8 +765,14 @@ export function Viewport({
       )}
       {editor}
 
-      <div style={{ position: "absolute", right: 12, top: 12, fontSize: 12, color: "#71717A", background: "rgba(255,255,255,0.85)", padding: "2px 8px", borderRadius: 6, pointerEvents: "none" }}>
-        {Math.round(view.scale * 100)}%
+      {/* 缩放控件:原来只有一块只读的白色数字片, 现在能点 */}
+      <div className="zoom-pill">
+        <button className="icon-btn" title="缩小" onClick={() => zoomAtCenter(1 / 1.25)}><IconZoomOut /></button>
+        <button className="zoom-val" title="回到 100%" onClick={resetZoom}>
+          {Math.round(view.scale * 100)}%
+        </button>
+        <button className="icon-btn" title="放大" onClick={() => zoomAtCenter(1.25)}><IconZoomIn /></button>
+        <button className="icon-btn" title="适应窗口" onClick={fitToWindow}><IconFit /></button>
       </div>
     </div>
   );

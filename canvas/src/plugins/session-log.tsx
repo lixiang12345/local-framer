@@ -3,6 +3,7 @@
 import type React from "react";
 import { useState, useEffect, useCallback } from "react";
 import type { ClientPlugin, AgentEvent, CanvasEvent } from "./types";
+import { IconClose, IconLog } from "../Icons";
 
 interface LogEntry {
   ts: number;
@@ -24,12 +25,12 @@ export const sessionLogPlugin: ClientPlugin = {
 
   renderToolbarButton: ({ active, onClick }) => (
     <button
-      className="tool-btn"
-      style={{ fontSize: 11, padding: "2px 8px", borderColor: active ? "var(--accent)" : undefined }}
+      className={"icon-btn" + (active ? " active" : "")}
+      style={{ width: 24, height: 24 }}
       onClick={onClick}
-      title="Session Log"
+      title="Session Log — Agent/画布事件时间线"
     >
-      📋
+      <IconLog />
     </button>
   ),
 
@@ -73,28 +74,28 @@ function SessionLogPanel({ onClose }: { onClose: () => void }) {
     return () => clearInterval(id);
   }, []);
 
-  const kindColor: Record<string, string> = { agent: "#93c5fd", canvas: "#86efac", tool: "#c4b5fd" };
+  const kindColor: Record<string, string> = {
+    agent: "var(--info)", canvas: "var(--ok)", tool: "var(--accent-text)",
+  };
 
   return (
-    <div style={{ padding: "8px 12px", borderTop: "1px solid var(--panel-border)", maxHeight: 160, overflowY: "auto" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-        <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-          Session Log ({entries.length})
-        </span>
-        <button className="tool-btn" style={{ fontSize: 10, padding: "1px 6px" }} onClick={onClose}>✕</button>
+    <div className="log-panel">
+      <div className="log-head">
+        <span className="title">Session Log ({entries.length})</span>
+        <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={onClose} title="收起">
+          <IconClose />
+        </button>
       </div>
       {entries.length === 0 && (
-        <div style={{ fontSize: 11, color: "#71717a", fontStyle: "italic" }}>No events yet. Send a prompt to the agent.</div>
+        <div className="log-empty">还没有事件 — 给 agent 发一条指令就会记录在这里。</div>
       )}
       {entries.slice(-30).map((e, i) => (
-        <div key={`${e.ts}-${i}`} style={{ fontSize: 11, lineHeight: 1.5, display: "flex", gap: 6 }}>
-          <span style={{ color: "#52525b", flexShrink: 0, width: 58, textAlign: "right" }}>
+        <div key={`${e.ts}-${i}`} className="log-row">
+          <span className="ts">
             {new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
           </span>
-          <span style={{ color: kindColor[e.kind], flexShrink: 0, width: 42, fontSize: 10 }}>
-            {e.kind.toUpperCase()}
-          </span>
-          <span style={{ color: "var(--text)", wordBreak: "break-all" }}>{e.text}</span>
+          <span className="kind" style={{ color: kindColor[e.kind] }}>{e.kind.toUpperCase()}</span>
+          <span className="txt">{e.text}</span>
         </div>
       ))}
     </div>

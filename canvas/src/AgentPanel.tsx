@@ -2,6 +2,7 @@
 // 支持: thinking 流、activity 高亮、askUser 暂停问答。
 // 插件: toolbar buttons + detail panel from plugin registry。
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { IconAttach, IconBulb, IconPlan, IconSend, IconTool } from "./Icons";
 import { getPlugins } from "./plugins";
 
 // ⑬ 参考图多模态: 把图片降采样为 JPEG dataURL, 控制体积上限
@@ -101,7 +102,7 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
       }
       wsRef.current.send(JSON.stringify(payload));
       if (refImagesRef.current.length > 0) {
-        setMsgs((p) => [...p, { kind: "user", text: `📎 附带 ${refImagesRef.current.length} 张参考图` }]);
+        setMsgs((p) => [...p, { kind: "user", text: `已附带 ${refImagesRef.current.length} 张参考图` }]);
         refImagesRef.current = [];
         setRefImages([]);
       }
@@ -209,20 +210,31 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
         setAskUser({ question: d.question, options: d.options || [] });
         setActivity({ text: "等待你的回复…", phase: "input" });
         setBusy(false);
-        push({ kind: "agent", text: "🤔 " + d.question });
+        push({ kind: "agent", text: d.question });
       } else if (d.event === "agent.done") {
         onActivity([], false);
         setActivity(null);
         setBusy(false);
+        // DA-004: 门禁没通过的回合改动仍在画布上,必须让人看见待复核项,
+        // 否则服务端拦下的问题会被静默吞掉。
+        if (d.reviewRequired) {
+          const review = d.review as { gate?: { failures?: string[] } } | undefined;
+          const failures = review?.gate?.failures ?? [];
+          push({
+            kind: "error",
+            text: "完成门禁未通过,本回合需人工复核:\n"
+              + failures.map((f) => `• ${f}`).join("\n"),
+          });
+        }
       } else if (d.event === "canvas.plan_request") {
         // P2: Plan mode — 等待用户接受/拒绝方案
         setPlan(d.plan as PlanDoc);
         setBusy(true);
         setActivity({ text: "等待你确认方案…", phase: "plan" });
-        push({ kind: "agent", text: `📋 方案:${(d.plan as PlanDoc)?.title ?? ""} — 请确认或拒绝。` });
+        push({ kind: "agent", text: `方案已就绪:${(d.plan as PlanDoc)?.title ?? ""} — 请在上方确认或拒绝。` });
       } else if (d.event === "canvas.component_suggestion") {
         setSuggestion(d.proposal as ComponentProposal);
-        push({ kind: "agent", text: `💡 ${(d as { note?: string }).note ?? "检测到相似结构"}` });
+        push({ kind: "agent", text: (d as { note?: string }).note ?? "检测到相似结构" });
       } else if (d.event === "agent.error") {
         onActivity([], false);
         setActivity(null);
@@ -255,12 +267,9 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
     }}>
       {/* Activity indicator bar — shows what agent is currently doing */}
       {(busy || askUser) && (
-        <div style={{
-          padding: "3px 12px", fontSize: 11, color: "#93c5fd", background: "rgba(59,130,246,0.08)",
-          display: "flex", alignItems: "center", gap: 6, borderBottom: "1px solid var(--panel-border)",
-        }}>
-          <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#60a5fa", animation: "lf-pulse 1s infinite", display: "inline-block" }} />
-          <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <div className="activity-bar">
+          <span className="pulse" />
+          <span className="what">
             {activity?.text || (askUser ? "等待你的回复…" : "正在准备设计上下文…")}
           </span>
         </div>
@@ -268,18 +277,17 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
 
       {/* Ask-user overlay */}
       {askUser && (
-        <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--panel-border)", background: "rgba(168,85,247,0.08)" }}>
-          <div style={{ fontSize: 12, color: "var(--text)", marginBottom: 6, fontWeight: 500 }}>{askUser.question}</div>
+        <div className="agent-card" style={{ borderColor: "rgba(110,86,207,0.4)" }}>
+          <div className="head">{askUser.question}</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {askUser.options.map((opt) => (
-              <button key={opt} className="tool-btn" style={{ fontSize: 11, padding: "3px 10px" }}
-                onClick={() => answerUser(opt)}>{opt}</button>
+              <button key={opt} className="chip" onClick={() => answerUser(opt)}>{opt}</button>
             ))}
             {!askUser.options.length && (
               <div style={{ display: "flex", gap: 6, width: "100%" }}>
                 <textarea id="askUserInput" rows={1} placeholder="输入你的回答…"
-                  style={{ flex: 1, fontSize: 12, padding: "4px 8px", background: "#18181b", color: "var(--text)", border: "1px solid var(--panel-border)", borderRadius: 6, resize: "none" }} />
-                <button className="tool-btn" style={{ fontSize: 11 }}
+                  style={{ flex: 1, fontSize: 12, padding: "5px 8px", background: "var(--panel)", color: "var(--text)", border: "1px solid var(--panel-border)", borderRadius: "var(--r-sm)", resize: "none", fontFamily: "inherit" }} />
+                <button className="tool-btn primary"
                   onClick={() => { const el = document.getElementById("askUserInput") as HTMLTextAreaElement; if (el?.value.trim()) answerUser(el.value.trim()); }}>回复</button>
               </div>
             )}
@@ -289,36 +297,36 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
 
       {/* Plan-mode 卡片: 方案待确认 */}
       {plan && (
-        <div style={{ padding: "10px 12px", borderBottom: "1px solid var(--panel-border)", background: "rgba(96,165,250,0.07)" }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>📋 {plan.title || "改动方案"}</div>
-          {plan.summary && <div style={{ fontSize: 11, color: "var(--text-dim)", marginBottom: 6 }}>{plan.summary}</div>}
+        <div className="agent-card">
+          <div className="head"><IconPlan /> {plan.title || "改动方案"}</div>
+          {plan.summary && <div className="sub">{plan.summary}</div>}
           {plan.steps.length > 0 && (
-            <ol style={{ margin: "0 0 8px", paddingLeft: 18, fontSize: 11, color: "var(--text-dim)", display: "flex", flexDirection: "column", gap: 2 }}>
-              {plan.steps.map((s, i) => <li key={i}>{s.description}</li>)}
-            </ol>
+            <ol>{plan.steps.map((s, i) => <li key={i}>{s.description}</li>)}</ol>
           )}
-          <div style={{ display: "flex", gap: 6 }}>
-            <button className="tool-btn" style={{ fontSize: 11, padding: "4px 12px", background: "#3b82f6", color: "#fff", border: "none" }} onClick={() => decidePlan(true)}>✓ 接受并继续</button>
-            <button className="tool-btn" style={{ fontSize: 11, padding: "4px 12px" }} onClick={() => decidePlan(false)}>✕ 拒绝</button>
+          <div className="actions">
+            <button className="tool-btn primary" onClick={() => decidePlan(true)}>接受并继续</button>
+            <button className="tool-btn" onClick={() => decidePlan(false)}>拒绝</button>
           </div>
         </div>
       )}
 
       {/* 组件化建议卡片 */}
       {suggestion && (
-        <div style={{ padding: "10px 12px", borderBottom: "1px solid var(--panel-border)", background: "rgba(34,197,94,0.07)" }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>💡 检测到 {suggestion.memberCount} 个相似元素</div>
-          <div style={{ fontSize: 11, color: "var(--text-dim)", marginBottom: 8 }}>{suggestion.notes ?? `结构相同的 ${suggestion.type} 节点,可合并为组件。`}</div>
-          <button className="tool-btn" disabled={suggesting} style={{ fontSize: 11, padding: "4px 12px", background: "#16a34a", color: "#fff", border: "none" }} onClick={applySuggestion}>
-            {suggesting ? "转换中…" : `转为组件「${suggestion.suggestedName}」`}
-          </button>
+        <div className="agent-card">
+          <div className="head"><IconBulb /> 检测到 {suggestion.memberCount} 个相似元素</div>
+          <div className="sub">{suggestion.notes ?? `结构相同的 ${suggestion.type} 节点,可合并为组件。`}</div>
+          <div className="actions">
+            <button className="tool-btn primary" disabled={suggesting} onClick={applySuggestion}>
+              {suggesting ? "转换中…" : `转为组件「${suggestion.suggestedName}」`}
+            </button>
+          </div>
         </div>
       )}
 
       <div style={fill ? { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" } : { height: 200, display: "flex", flexDirection: "column" }}>
-        <div style={{ padding: "8px 12px 0", fontSize: 11, fontWeight: 600, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.05em", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div className="agent-head">
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span>Design Agent</span>
+            <span className="title">Design Agent</span>
             {/* Plugin toolbar buttons */}
             {plugins.filter(p => p.renderToolbarButton).map(p => (
               <span key={p.id}>
@@ -329,91 +337,73 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
               </span>
             ))}
           </div>
-          {busy && <span style={{ color: "#60a5fa", fontSize: 10, textTransform: "none", letterSpacing: 0 }}>
-            {activity?.round ? `第 ${activity.round} 轮` : "准备中"}
-          </span>}
+          {busy && <span className="round">{activity?.round ? `第 ${activity.round} 轮` : "准备中"}</span>}
         </div>
-        <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", padding: "4px 12px", display: "flex", flexDirection: "column", gap: 4 }}>
+        <div ref={scrollRef} className="chat-scroll">
           {visibleMsgs.map((m, i) => (
-            <div key={i} style={{
-              fontSize: 12, lineHeight: 1.45, padding: m.kind === "activity" ? "2px 0" : "5px 9px", borderRadius: 7,
-              maxWidth: "92%", alignSelf: m.kind === "user" ? "flex-end" : "flex-start",
-              background: m.kind === "user" ? "var(--accent)" :
-                          m.kind === "thinking" ? "transparent" :
-                          m.kind === "activity" ? "transparent" :
-                          "#2a2a30",
-              color: m.kind === "user" ? "#fff" :
-                     m.kind === "thinking" ? "#71717a" :
-                     m.kind === "error" ? "#f87171" : "var(--text)",
-              whiteSpace: "pre-wrap",
-              fontStyle: m.kind === "thinking" ? "italic" : undefined,
-              borderLeft: m.kind === "thinking" ? "2px solid #3f3f46" : undefined,
-              paddingLeft: m.kind === "thinking" ? 7 : undefined,
-            }}>
-              {m.kind === "tool" && (
-                <span style={{ fontFamily: "ui-monospace, monospace", fontSize: 11, color: "#93c5fd", display: "block", marginBottom: 1 }}>
-                  ⚙ {m.method} {m.text}
-                </span>
-              )}
-              {m.text}
-            </div>
+            m.kind === "tool" ? (
+              <div key={i} className="chat-msg tool">
+                <IconTool />
+                <span><span className="m">{m.method}</span> {m.text}</span>
+              </div>
+            ) : (
+              <div key={i} className={"chat-msg " + m.kind}>{m.text}</div>
+            )
           ))}
         </div>
 
         {/* Thinking toggle */}
-        <div style={{ padding: "0 12px 4px", display: "flex", gap: 8, alignItems: "center" }}>
-          <label style={{ fontSize: 10, color: "#71717a", display: "flex", alignItems: "center", gap: 4, cursor: "pointer", userSelect: "none" }}>
-            <input type="checkbox" checked={showThinking} onChange={() => setShowThinking(v => !v)}
-              style={{ width: 12, height: 12, accentColor: "#6E56CF" }} />
+        <div style={{ padding: "2px 12px 6px" }}>
+          <label className="lf-check">
+            <input type="checkbox" checked={showThinking} onChange={() => setShowThinking(v => !v)} />
             显示思考过程
           </label>
         </div>
 
-        <div style={{ padding: "0 12px 8px", display: "flex", gap: 6, flexWrap: "wrap" }}>
-          {SUGGESTIONS.map((s) => (
-            <button key={s} className="tool-btn" style={{ fontSize: 11 }} disabled={busy} onClick={() => send(s)}>
-              {s}
-            </button>
-          ))}
-        </div>
-        <div style={{ padding: "0 12px 10px", display: "flex", gap: 8, alignItems: "flex-end" }}>
+        {/* 空对话时才给提示词入口 — 聊起来之后它们只是噪音 */}
+        {visibleMsgs.length <= 1 && (
+          <div className="chip-row">
+            {SUGGESTIONS.map((s) => (
+              <button key={s} className="chip" disabled={busy} onClick={() => send(s)}>{s}</button>
+            ))}
+          </div>
+        )}
+
+        <div className="composer">
           {refImages.length > 0 && (
-            <div style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap", width: "100%", marginBottom: -2 }}>
+            <div className="ref-thumbs">
               {refImages.map((src, i) => (
-                <span key={i} style={{ position: "relative", display: "inline-flex" }}>
-                  <img src={src} alt={`参考图 ${i + 1}`} style={{ width: 44, height: 44, objectFit: "cover", borderRadius: 6, border: "1px solid var(--panel-border)" }} />
-                  <button onClick={() => {
+                <span key={i} className="ref-thumb">
+                  <img src={src} alt={`参考图 ${i + 1}`} />
+                  <button title="移除参考图" onClick={() => {
                     refImagesRef.current = refImagesRef.current.filter((_, idx) => idx !== i);
                     setRefImages([...refImagesRef.current]);
-                  }} style={{ position: "absolute", top: -6, right: -6, width: 16, height: 16, borderRadius: "50%", background: "#3f3f46", color: "#fff", border: "none", fontSize: 10, lineHeight: "16px", cursor: "pointer" }}>×</button>
+                  }}>×</button>
                 </span>
               ))}
             </div>
           )}
           <textarea
             ref={inputRef}
-            rows={1}
+            rows={2}
             value={input}
             placeholder="描述你想生成的设计…"
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); }
             }}
-            style={{
-              flex: 1, background: "#18181b", color: "var(--text)", border: "1px solid var(--panel-border)",
-              borderRadius: 8, padding: "8px 12px", fontSize: 13, resize: "none", outline: "none",
-            }}
           />
-          <button className="tool-btn" title="附加参考图 (最多 4 张)" disabled={busy || refImages.length >= 4}
-            onClick={() => fileInputRef.current?.click()} style={{ alignSelf: "flex-end" }}>
-            📎
-          </button>
-          <input ref={fileInputRef} type="file" accept="image/*" multiple hidden
-            onChange={(e) => { void attachImages(e.target.files); e.target.value = ""; }} />
-          <button className="tool-btn" onClick={() => send(input)} disabled={busy || !input.trim()}
-            style={{ alignSelf: "flex-end" }}>
-            发送
-          </button>
+          <div className="composer-actions">
+            <button className="icon-btn" title="附加参考图 (最多 4 张)" disabled={busy || refImages.length >= 4}
+              onClick={() => fileInputRef.current?.click()}>
+              <IconAttach />
+            </button>
+            <input ref={fileInputRef} type="file" accept="image/*" multiple hidden
+              onChange={(e) => { void attachImages(e.target.files); e.target.value = ""; }} />
+            <button className="send" onClick={() => send(input)} disabled={busy || !input.trim()}>
+              <IconSend /> 发送
+            </button>
+          </div>
         </div>
         {/* Active plugin detail panel */}
         {activePlugin?.renderDetailPanel && (

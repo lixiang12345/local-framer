@@ -10,6 +10,7 @@ import { Inspector } from "./Inspector";
 import { AgentPanel } from "./AgentPanel";
 import { ComponentsPanel } from "./ComponentsPanel";
 import { RightPanel } from "./RightPanel";
+import { IconChat, IconComponent, IconCopy, IconExport, IconGrid, IconPalette, IconPlus, IconRedo, IconTrash, IconUndo } from "./Icons";
 import { getPlugins } from "./plugins";
 import {
   applyBreakpoint,
@@ -24,6 +25,11 @@ const WS_URL = (() => {
 })();
 
 interface FrameProps { x: number; y: number; width?: number; height?: number; }
+
+/** 后端断点列表尚未到达时的占位,只为让顶栏不出现空的分段控件。 */
+const FALLBACK_BREAKPOINTS: Breakpoint[] = [
+  { id: "desktop", name: "Desktop", width: 1440, unit: "px" },
+];
 
 export function App() {
   const clientRef = useRef<ProtocolClient | null>(null);
@@ -626,51 +632,62 @@ export function App() {
     <div className="app">
       <div className="topbar">
         <div className="brand">local<span>·</span>framer</div>
-        <span className="badge">v0.1 · 节点 {tree ? countNodes(tree) : "–"} · rev {version}</span>
-        {/* M5 断点切换器 — desktop 主断点恒显示, 其余断点 + 创建入口 */}
-        <span style={{ display: "flex", gap: 2 }}>
-          <button className="tool-btn"
-            style={{ fontSize: 11, padding: "2px 8px", borderColor: activeBp === "desktop" ? "var(--accent)" : undefined }}
-            onClick={() => handleBpSwitch("desktop")} disabled={!connected} title="桌面主断点">
-            desktop
-          </button>
-          {breakpoints.map((bp) => (
-            <button key={bp.id} className="tool-btn"
-              style={{ fontSize: 11, padding: "2px 8px", borderColor: activeBp === bp.id ? "var(--accent)" : undefined }}
-              onClick={() => handleBpSwitch(bp.id)} disabled={!connected} title={`${bp.width}${bp.unit}`}>
-              {bp.name} ({bp.width}{bp.unit})
+        <span className="badge">{tree ? countNodes(tree) : "–"} 节点 · rev {version}</span>
+
+        <div className="tb-divider" />
+
+        {/* 断点切换 — 同一维度选一个, 用分段控件而不是并排的独立按钮。
+            服务端断点列表已含主断点 desktop, 只在列表为空时兜底显示。 */}
+        <div className="seg">
+          {(breakpoints.length ? breakpoints : FALLBACK_BREAKPOINTS).map((bp) => (
+            <button key={bp.id}
+              className={"seg-btn" + (activeBp === bp.id ? " on" : "")}
+              onClick={() => handleBpSwitch(bp.id)} disabled={!connected}
+              title={`切换到 ${bp.name} (${bp.width}${bp.unit})`}>
+              {bp.name}
+              <span className="seg-w">{bp.width}</span>
             </button>
           ))}
-          <button className="tool-btn" style={{ fontSize: 11, padding: "2px 8px" }}
-            onClick={handleBpCreate} disabled={!connected} title="新建断点 (如 tablet/mobile)">＋断点</button>
-        </span>
+        </div>
+        <button className="icon-btn" onClick={handleBpCreate} disabled={!connected}
+          title="新建响应式断点"><IconPlus /></button>
+
         <div className="spacer" />
-        {/* P3 多页面路由 */}
+
+        {/* 页面路由 */}
         {pages.length > 0 && (
-          <span style={{ display: "flex", gap: 2, alignItems: "center" }}>
-            <select
-              value={viewRootId}
-              onChange={(ev) => setViewRootId(ev.target.value)}
-              title="页面路由"
-              style={{ fontSize: 11, padding: "2px 4px", background: "#18181b", color: "var(--text)", border: "1px solid var(--panel-border)", borderRadius: 5, maxWidth: 130 }}
-            >
+          <div className="tb-group">
+            <select className="lf-select" value={viewRootId}
+              onChange={(ev) => setViewRootId(ev.target.value)} title="当前页面">
               {pages.map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
             </select>
-            <button className="tool-btn" style={{ fontSize: 11, padding: "2px 8px" }} onClick={handlePageCreate} disabled={!connected} title="新建页面">＋</button>
-            <button className="tool-btn" style={{ fontSize: 11, padding: "2px 8px" }} onClick={handlePageRemove} disabled={!connected || !viewRoot || viewRoot.id === "root"} title="删除当前页面">🗑</button>
-          </span>
+            <button className="icon-btn" onClick={handlePageCreate} disabled={!connected}
+              title="新建页面"><IconPlus /></button>
+            <button className="icon-btn danger" onClick={handlePageRemove}
+              disabled={!connected || !viewRoot || viewRoot.id === "root"}
+              title="删除当前页面"><IconTrash /></button>
+          </div>
         )}
-        <div className="conn">
-          <span className={"dot " + (connected ? "on" : "off")} />
-          {connected ? "画布已连接" : "仅本地"}
+
+        <div className="tb-divider" />
+
+        {/* 编辑操作 — 高频动作收成图标, 悬浮出快捷键 */}
+        <div className="tb-group">
+          <button className={"icon-btn" + (activeGrid?.visible ? " active" : "")}
+            onClick={toggleGrid} disabled={!connected} title="参考线网格"><IconGrid /></button>
+          <button className="icon-btn" onClick={undo} disabled={!connected} title="撤销 (⌘Z)"><IconUndo /></button>
+          <button className="icon-btn" onClick={redo} disabled={!connected} title="重做 (⇧⌘Z)"><IconRedo /></button>
+          <button className="icon-btn" onClick={duplicateSelected} disabled={!selectedIds.length} title="复制 (⌘D)"><IconCopy /></button>
+          <button className="icon-btn danger" onClick={deleteSelected} disabled={!selectedIds.length} title="删除 (⌫)"><IconTrash /></button>
         </div>
-        <button className={"tool-btn" + (activeGrid?.visible ? " active" : "")}
-          onClick={toggleGrid} disabled={!connected} title="参考线网格 (columns)">网格</button>
-        <button className="tool-btn" onClick={undo} disabled={!connected}>撤销</button>
-        <button className="tool-btn" onClick={redo} disabled={!connected}>重做</button>
-        <button className="tool-btn" onClick={deleteSelected} disabled={!selectedIds.length}>删除</button>
-        <button className="tool-btn" onClick={duplicateSelected} disabled={!selectedIds.length}>复制</button>
-        <button className="tool-btn" onClick={handleExport} title="导出当前页面为静态 HTML">导出 HTML</button>
+
+        <div className="conn" title={connected ? "已连到后端画布" : "后端未连接,仅本地渲染"}>
+          <span className={"dot " + (connected ? "on" : "off")} />
+          {connected ? "已连接" : "仅本地"}
+        </div>
+        <button className="tool-btn primary" onClick={handleExport} title="导出当前页面为静态 HTML">
+          <IconExport size={13} /> 导出
+        </button>
       </div>
 
       <div className="main">
@@ -713,7 +730,7 @@ export function App() {
           onTabChange={setActiveTab}
           tabs={[
             {
-              id: "chat", label: "对话", icon: "💬",
+              id: "chat", label: "对话", icon: <IconChat />,
               panel: (
                 <AgentPanel fill
                   onActivity={handleActivity}
@@ -722,7 +739,7 @@ export function App() {
               ),
             },
             {
-              id: "style", label: "样式", icon: "🎨",
+              id: "style", label: "样式", icon: <IconPalette />,
               dot: !!selectedNode && activeTab !== "style",
               panel: selectedNode ? (
                 <Inspector
@@ -740,7 +757,7 @@ export function App() {
               ),
             },
             {
-              id: "components", label: "组件", icon: "◈",
+              id: "components", label: "组件", icon: <IconComponent />,
               panel: (
                 <ComponentsPanel fill clientCommand={compCmd} selectedId={selectedId} />
               ),
@@ -750,11 +767,11 @@ export function App() {
       </div>
 
       {loading && (
-        <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center",
-                      background: "var(--bg)", zIndex: 10 }}>
-          <div style={{ textAlign: "center", color: "var(--text-dim)" }}>
-            <div style={{ fontSize: 20, marginBottom: 8 }}>正在加载画布…</div>
-            {error && <div style={{ fontSize: 13, maxWidth: 420 }}>{error}</div>}
+        <div className="boot">
+          <div className="msg">
+            <div className="big">正在加载画布…</div>
+            {error && <div className="err">{error}</div>}
+            {!error && <div className="bar" />}
           </div>
         </div>
       )}

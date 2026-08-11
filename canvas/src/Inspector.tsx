@@ -1,6 +1,8 @@
 // 属性面板:选中节点的双向绑定编辑。
-import React from "react";
+// 分区可折叠 — 全展开时这里有 2000+ px 的表单,滚动到底找不到任何东西。
+import React, { useState } from "react";
 import type { LFNode, AnimType } from "./types";
+import { IconChevron } from "./Icons";
 
 interface Props {
   node: LFNode;
@@ -32,6 +34,22 @@ function Field({ label, children }: { label: string; children?: React.ReactNode 
   );
 }
 
+/** 可折叠分区。常用的默认展开,长尾(变体/动画/Code Override)默认收起。 */
+function Section({ title, defaultOpen = true, children }: {
+  title: string; defaultOpen?: boolean; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="prop-section">
+      <button className="sec-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className={"sec-chev" + (open ? "" : " closed")}><IconChevron /></span>
+        <span className="sec-title">{title}</span>
+      </button>
+      {open && <div className="sec-body">{children}</div>}
+    </div>
+  );
+}
+
 function Num({ value, onCommit }: { value: number; onCommit: (v: number) => void }) {
   return (
     <input
@@ -48,13 +66,16 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
 
   return (
     <div className="panel right in-tab">
-      <h3>属性</h3>
+      <div className="panel-head">
+        <span className="title">属性</span>
+        <span className="count">{node.type}</span>
+      </div>
 
-      <div className="prop-section">
+      <Section title="基础">
         <Field label="名称">
           <input type="text" value={node.name} onChange={(e) => u({ name: e.target.value })} />
         </Field>
-        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+        <div className="field-grid">
           <Field label="语义标签">
             <select value={node.htmlTag ?? "div"} onChange={(e) => u({ htmlTag: e.target.value === "div" ? null : e.target.value })}>
               {SEMANTIC_TAGS.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
@@ -64,7 +85,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
             <input type="text" value={node.semanticRole ?? ""} placeholder="可选" onChange={(e) => u({ semanticRole: e.target.value || null })} />
           </Field>
         </div>
-        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+        <div className="field-grid">
           <Field label="链接地址">
             <input type="text" value={node.href ?? ""} placeholder="/about 或 https://..." onChange={(e) => u({ href: e.target.value || null })} />
           </Field>
@@ -82,11 +103,10 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
             <input type="text" value={node.variant} onChange={(e) => u({ variant: e.target.value })} />
           </Field>
         </div>
-      </div>
+      </Section>
 
-      <div className="prop-section">
-        <Field label="位置 · 尺寸" />
-        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+      <Section title="位置 · 尺寸">
+        <div className="field-grid">
           <Field label="X"><Num value={node.frame.x} onCommit={(v) => u({ "frame.x": v })} /></Field>
           <Field label="Y"><Num value={node.frame.y} onCommit={(v) => u({ "frame.y": v })} /></Field>
           <Field label="宽"><Num value={node.frame.width} onCommit={(v) => u({ "frame.width": v })} /></Field>
@@ -96,11 +116,10 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
           <Field label="minH"><Num value={node.frame.minHeight ?? 0} onCommit={(v) => u({ "frame.minHeight": v || null })} /></Field>
           <Field label="maxH"><Num value={node.frame.maxHeight ?? 0} onCommit={(v) => u({ "frame.maxHeight": v || null })} /></Field>
         </div>
-      </div>
+      </Section>
 
-      <div className="prop-section">
-        <Field label="布局" />
-        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+      <Section title="布局">
+        <div className="field-grid">
           <Field label="方向">
             <select value={node.layout.direction} onChange={(e) => u({ "layout.direction": e.target.value })}>
               {DIRECTIONS.map((d) => <option key={d} value={d}>{d}</option>)}
@@ -118,17 +137,16 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
             </select>
           </Field>
         </div>
-        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+        <div className="field-grid">
           <Field label="上"><Num value={node.layout.padding.top} onCommit={(v) => u({ [p("top")]: v })} /></Field>
           <Field label="右"><Num value={node.layout.padding.right} onCommit={(v) => u({ [p("right")]: v })} /></Field>
           <Field label="下"><Num value={node.layout.padding.bottom} onCommit={(v) => u({ [p("bottom")]: v })} /></Field>
           <Field label="左"><Num value={node.layout.padding.left} onCommit={(v) => u({ [p("left")]: v })} /></Field>
         </div>
-      </div>
+      </Section>
 
-      <div className="prop-section">
-        <Field label="外观" />
-        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+      <Section title="外观">
+        <div className="field-grid">
           <Field label="填充">
             <input type="color"
               value={cssColorToHex(node.style.fills?.[0]?.color ?? null)}
@@ -139,7 +157,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
           <Field label="透明度"><Num value={node.style.opacity} onCommit={(v) => u({ "style.opacity": v })} /></Field>
           <Field label="描边宽"><Num value={node.style.borderWidth} onCommit={(v) => u({ "style.borderWidth": v })} /></Field>
         </div>
-        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+        <div className="field-grid">
           <Field label="模糊"><Num value={node.style.layerBlur} onCommit={(v) => u({ "style.layerBlur": v })} /></Field>
           <Field label="背景模糊"><Num value={node.style.backdropBlur} onCommit={(v) => u({ "style.backdropBlur": v })} /></Field>
           <Field label="溢出">
@@ -149,7 +167,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
           </Field>
           <Field label="宽高比"><Num value={node.layout.aspectRatio ?? 0} onCommit={(v) => u({ "layout.aspectRatio": v || null })} /></Field>
         </div>
-        <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+        <div className="field-grid">
           <Field label="光标">
             <select value={node.style.cursor ?? "auto"} onChange={(e) => u({ "style.cursor": e.target.value === "auto" ? null : e.target.value })}>
               {CURSORS.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -165,19 +183,19 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               onChange={(e) => u({ "style.borderColor": e.target.value || null })} />
           </Field>
         </div>
-      </div>
+      </Section>
 
       {(node.type === "Text" || node.type === "RichText") && (
-        <div className="prop-section">
+        <Section title="文字">
           <Field label="文本">
             <textarea
               rows={3}
               value={node.content}
               onChange={(e) => u({ content: e.target.value })}
-              style={{ width: "100%", background: "#18181b", color: "var(--text)", border: "1px solid var(--panel-border)", borderRadius: 5, padding: 6, fontSize: 12, resize: "vertical" }}
+              className="prop-textarea"
             />
           </Field>
-          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+          <div className="field-grid">
             <Field label="字体">
               <input type="text" value={node.style.text?.fontFamily ?? "Inter"} onChange={(e) => u({ "style.text.fontFamily": e.target.value || "Inter" })} style={{ fontSize: 11 }} />
             </Field>
@@ -187,7 +205,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                 onChange={(e) => u({ "style.text.fontWeight": parseInt(e.target.value) || 400 })} />
             </Field>
           </div>
-          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+          <div className="field-grid">
             <Field label="字色">
               <input type="color" value={cssColorToHex(node.style.text?.color ?? "#111111")}
                 onChange={(e) => u({ "style.text.color": e.target.value })} />
@@ -210,7 +228,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               </select>
             </Field>
           </div>
-          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+          <div className="field-grid">
             <Field label="大小写">
               <select value={node.style.text?.textTransform ?? "none"} onChange={(e) => u({ "style.text.textTransform": e.target.value })}>
                 {TEXT_TRANSFORMS.map((t) => <option key={t} value={t}>{t}</option>)}
@@ -222,18 +240,18 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
             </Field>
             <Field label="描边宽"><Num value={node.style.text?.textStrokeWidth ?? 0} onCommit={(v) => u({ "style.text.textStrokeWidth": v })} /></Field>
           </div>
-        </div>
+        </Section>
       )}
 
       {node.type === "Image" && (
-        <div className="prop-section">
+        <Section title="图片">
           <Field label="图片地址">
             <input type="text" value={node.src ?? ""} onChange={(e) => u({ src: e.target.value || null })} />
           </Field>
           <Field label="替代文本">
             <input type="text" value={node.altText ?? ""} onChange={(e) => u({ altText: e.target.value || null })} />
           </Field>
-          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+          <div className="field-grid">
             <Field label="适配">
               <select value={node.objectFit} onChange={(e) => u({ objectFit: e.target.value })}>
                 {['cover', 'contain', 'fill', 'none', 'scale-down'].map((fit) => <option key={fit} value={fit}>{fit}</option>)}
@@ -246,21 +264,20 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               <input type="text" value={node.fillImagePositionY ?? ""} placeholder="center 或 50%" onChange={(e) => u({ fillImagePositionY: e.target.value || null })} />
             </Field>
           </div>
-        </div>
+        </Section>
       )}
 
       {node.htmlTag === "form" && (
-        <div className="prop-section">
+        <Section title="表单容器">
           <Field label="提交按钮节点">
             <input type="text" value={node.formSubmitButtonId ?? ""} placeholder="ComponentInstance id" onChange={(e) => u({ formSubmitButtonId: e.target.value || null })} />
           </Field>
-        </div>
+        </Section>
       )}
 
       {(["FormPlainTextInput", "FormTextArea", "FormCheckbox", "FormRadio", "FormSelect"] as string[]).includes(node.type) && (
-        <div className="prop-section">
-          <Field label="表单字段" />
-          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+        <Section title="表单字段">
+          <div className="field-grid">
             <Field label="名称"><input type="text" value={node.formInputName ?? ""} onChange={(e) => u({ formInputName: e.target.value || null })} /></Field>
             <Field label="占位文本"><input type="text" value={node.formInputPlaceholder ?? ""} onChange={(e) => u({ formInputPlaceholder: e.target.value || null })} /></Field>
             {node.type === "FormPlainTextInput" && (
@@ -277,20 +294,19 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               <input type="text" value={(node.formInputOptions ?? []).join(", ")} placeholder="One, Two, Three" onChange={(e) => u({ formInputOptions: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} />
             </Field>
           )}
-        </div>
+        </Section>
       )}
 
       {(node.type === "FixedOverlay" || node.type === "RelativeOverlay") && (
-        <div className="prop-section">
-          <Field label="Overlay" />
+        <Section title="Overlay">
           {node.type === "FixedOverlay" ? (
-            <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+            <div className="field-grid">
               <Field label="背景"><input type="text" value={node.backdrop?.fill ?? "rgba(0,0,0,0.6)"} onChange={(e) => u({ "backdrop.fill": e.target.value })} /></Field>
               <Field label="点击关闭"><input type="checkbox" checked={node.backdrop?.dismissible ?? true} onChange={(e) => u({ "backdrop.dismissible": e.target.checked })} /></Field>
               <Field label="锁定滚动"><input type="checkbox" checked={node.backdrop?.blockScroll ?? true} onChange={(e) => u({ "backdrop.blockScroll": e.target.checked })} /></Field>
             </div>
           ) : (
-            <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+            <div className="field-grid">
               <Field label="方位">
                 <select value={node.floatingPlacement ?? "bottom"} onChange={(e) => u({ floatingPlacement: e.target.value })}>
                   {["top", "right", "bottom", "left"].map((value) => <option key={value} value={value}>{value}</option>)}
@@ -304,11 +320,11 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               <Field label="垂直偏移"><Num value={node.floatingOffsetY ?? 0} onCommit={(value) => u({ floatingOffsetY: value })} /></Field>
             </div>
           )}
-        </div>
+        </Section>
       )}
 
       {(node.onTap?.some((action) => action.action === "SHOW_OVERLAY") || node.children.some((child) => child.type === "FixedOverlay" || child.type === "RelativeOverlay")) && (
-        <div className="prop-section">
+        <Section title="交互">
           <Field label="打开 Overlay">
             <input
               type="text"
@@ -317,12 +333,11 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               onChange={(e) => u({ onTap: e.target.value ? [{ action: "SHOW_OVERLAY", controls: { overlay: e.target.value } }] : [] })}
             />
           </Field>
-        </div>
+        </Section>
       )}
 
       {node.collectionList && (
-        <div className="prop-section">
-          <Field label="Collection List" />
+        <Section title="Collection List">
           <Field label="集合">
             <input
               type="text"
@@ -330,7 +345,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               onChange={(e) => u({ "collectionList.collection": e.target.value })}
             />
           </Field>
-          <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+          <div className="field-grid">
             <Field label="模板节点">
               <select
                 value={String(node.collectionList.repeatedDescendantId ?? "")}
@@ -347,11 +362,11 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               />
             </Field>
           </div>
-        </div>
+        </Section>
       )}
 
       {(node.type === "Video" || node.type === "Embed") && (
-        <div className="prop-section">
+        <Section title="媒体">
           <Field label={node.type === "Video" ? "视频地址" : "嵌入地址"}>
             <input type="text" value={node.src ?? ""} onChange={(e) => u({ src: e.target.value || null })} />
           </Field>
@@ -360,7 +375,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               <Field label="封面地址">
                 <input type="text" value={node.poster ?? ""} onChange={(e) => u({ poster: e.target.value || null })} />
               </Field>
-              <div className="field-grid" style={{ padding: "0 12px 6px" }}>
+              <div className="field-grid">
                 <Field label="控件"><input type="checkbox" checked={node.controls} onChange={(e) => u({ controls: e.target.checked })} /></Field>
                 <Field label="自动播放"><input type="checkbox" checked={node.autoplay} onChange={(e) => u({ autoplay: e.target.checked })} /></Field>
                 <Field label="循环"><input type="checkbox" checked={node.loop} onChange={(e) => u({ loop: e.target.checked })} /></Field>
@@ -369,11 +384,11 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               </div>
             </>
           )}
-        </div>
+        </Section>
       )}
 
       {node.type === "Shape" && (
-        <div className="prop-section">
+        <Section title="图形">
           <Field label="图形">
             <select value={node.shape} onChange={(e) => u({ shape: e.target.value })}>
               <option value="rectangle">矩形</option>
@@ -382,12 +397,12 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
               <option value="line">线条</option>
             </select>
           </Field>
-        </div>
+        </Section>
       )}
 
       {/* ---- M5: 变体 ---- */}
-      <div className="prop-section">
-        <Field label="变体">
+      <Section title="变体" defaultOpen={false}>
+        <Field label="当前变体">
           <select
             value={node.variant}
             onChange={(e) => onVariantSet?.(node.id, e.target.value)}
@@ -399,19 +414,19 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
           </select>
         </Field>
         {node.variant !== "default" && (
-          <Field label="当前变体覆盖">
-            <pre style={{ fontSize: 11, color: "#93c5fd", padding: 4, margin: 0, maxHeight: 80, overflow: "auto" }}>
+          <Field label="变体覆盖">
+            <pre className="prop-code">
               {JSON.stringify(node.variants.find((v) => v.id === node.variant)?.overrides ?? {}, null, 1)}
             </pre>
           </Field>
         )}
-      </div>
+      </Section>
 
       {/* ---- M5: 动画 ---- */}
-      <div className="prop-section">
-        <Field label="入场动画">
+      <Section title="入场动画" defaultOpen={false}>
+        <Field label="类型">
           {node.animation ? (
-            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <select
                 value={node.animation.type}
                 onChange={(e) => onAnimate?.(node.id, e.target.value as AnimType, node.animation!.duration, node.animation!.delay, node.animation!.easing)}
@@ -420,29 +435,29 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                   <option key={t} value={t}>{t}</option>
                 ))}
               </select>
-              <button className="tool-btn" style={{ fontSize: 10, padding: "1px 6px" }} onClick={() => onAnimateRemove?.(node.id)}>×</button>
+              <button className="icon-btn danger" title="移除动画" onClick={() => onAnimateRemove?.(node.id)}>×</button>
             </div>
           ) : (
-            <button className="tool-btn" style={{ width: "100%", fontSize: 11 }}
+            <button className="tool-btn block"
               onClick={() => onAnimate?.(node.id, "fade", 0.3, 0, "ease")}>
               + 添加入场动画
             </button>
           )}
         </Field>
-      </div>
+      </Section>
 
       {/* ---- Code Override ---- */}
-      <div className="prop-section">
-        <Field label="Code Override">
+      <Section title="Code Override" defaultOpen={false}>
+        <div className="prop-field">
           {node.codeOverride ? (
             <div style={{ fontSize: 11 }}>
               {/* State editor */}
               <div style={{ marginBottom: 8 }}>
-                <span style={{ color: "#a1a1aa" }}>State</span>
+                <span className="mini-label">State</span>
                 {Object.entries(node.codeOverride.state).map(([k, v], i) => (
                   <div key={i} style={{ display: "flex", gap: 4, marginTop: 2 }}>
                     <input
-                      style={{ flex: 1, background: "#18181b", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 4, padding: "1px 4px", fontSize: 11 }}
+                      className="mini-input"
                       value={k}
                       onChange={(e) => {
                         const newState = { ...node.codeOverride!.state };
@@ -453,7 +468,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                       placeholder="key"
                     />
                     <input
-                      style={{ flex: 1, background: "#18181b", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 4, padding: "1px 4px", fontSize: 11 }}
+                      className="mini-input"
                       value={String(v)}
                       onChange={(e) => {
                         const newState = { ...node.codeOverride!.state };
@@ -463,7 +478,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                       placeholder="value"
                     />
                     <button
-                      style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontSize: 12 }}
+                      className="mini-x"
                       onClick={() => {
                         const newState = { ...node.codeOverride!.state };
                         delete newState[k];
@@ -473,19 +488,19 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                   </div>
                 ))}
                 <button
-                  className="tool-btn"
-                  style={{ width: "100%", fontSize: 10, marginTop: 4 }}
+                  className="tool-btn block mini"
+                  style={{ marginTop: 4 }}
                   onClick={() => u({ "codeOverride.state": { ...(node.codeOverride?.state ?? {}), "active": false } })}
                 >+ state</button>
               </div>
 
               {/* Triggers */}
-              <span style={{ color: "#a1a1aa" }}>Triggers</span>
+              <span className="mini-label">Triggers</span>
               {(node.codeOverride.triggers ?? []).map((t: any, ti: number) => (
-                <div key={ti} style={{ background: "#18181b", borderRadius: 6, padding: 6, marginTop: 4, border: "1px solid var(--panel-border)" }}>
+                <div key={ti} className="mini-card">
                   <div style={{ display: "flex", gap: 4, alignItems: "center", marginBottom: 4 }}>
                     <select
-                      style={{ flex: 1, background: "#27272a", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 4, padding: "1px 4px", fontSize: 10 }}
+                      className="mini-input"
                       value={t.event}
                       onChange={(e) => {
                         const triggers = [...(node.codeOverride?.triggers ?? [])];
@@ -498,7 +513,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                       ))}
                     </select>
                     <button
-                      style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontSize: 12 }}
+                      className="mini-x"
                       onClick={() => {
                         const triggers = [...(node.codeOverride?.triggers ?? [])];
                         triggers.splice(ti, 1);
@@ -509,8 +524,8 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
 
                   {/* Condition */}
                   <div style={{ display: "flex", gap: 4, marginBottom: 4, alignItems: "center" }}>
-                    <span style={{ color: "#71717a", fontSize: 10, width: 50 }}>Condition:</span>
-                    <input style={{ width: 80, background: "#27272a", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 4, padding: "1px 4px", fontSize: 10 }}
+                    <span className="mini-key">Condition:</span>
+                    <input className="mini-input" style={{ width: 80 }}
                       value={t.fieldPath ?? ""} placeholder="state.active"
                       onChange={(e) => {
                         const triggers = [...(node.codeOverride?.triggers ?? [])];
@@ -518,7 +533,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                         u({ "codeOverride.triggers": triggers });
                       }}
                     />
-                    <select style={{ width: 48, background: "#27272a", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 4, fontSize: 10 }}
+                    <select className="mini-input" style={{ width: 48 }}
                       value={t.compare ?? "=="}
                       onChange={(e) => {
                         const triggers = [...(node.codeOverride?.triggers ?? [])];
@@ -530,7 +545,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                         <option key={op} value={op}>{op}</option>
                       ))}
                     </select>
-                    <input style={{ flex: 1, background: "#27272a", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 4, padding: "1px 4px", fontSize: 10 }}
+                    <input className="mini-input"
                       value={t.value === true ? "true" : t.value === false ? "false" : String(t.value ?? "")}
                       onChange={(e) => {
                         const triggers = [...(node.codeOverride?.triggers ?? [])];
@@ -543,8 +558,8 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
 
                   {/* Target */}
                   <div style={{ display: "flex", gap: 4, marginBottom: 4 }}>
-                    <span style={{ color: "#71717a", fontSize: 10, width: 50 }}>Target ID:</span>
-                    <input style={{ flex: 1, background: "#27272a", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 4, padding: "1px 4px", fontSize: 10 }}
+                    <span className="mini-key">Target ID:</span>
+                    <input className="mini-input"
                       value={t.targetId ?? ""} placeholder="(self)"
                       onChange={(e) => {
                         const triggers = [...(node.codeOverride?.triggers ?? [])];
@@ -556,8 +571,8 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
 
                   {/* Transition */}
                   <div style={{ display: "flex", gap: 4, marginBottom: 4 }}>
-                    <span style={{ color: "#71717a", fontSize: 10, width: 50 }}>Transition:</span>
-                    <input style={{ flex: 1, background: "#27272a", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 4, padding: "1px 4px", fontSize: 10 }}
+                    <span className="mini-key">Transition:</span>
+                    <input className="mini-input"
                       value={t.transition ?? ""} placeholder="0.3s ease"
                       onChange={(e) => {
                         const triggers = [...(node.codeOverride?.triggers ?? [])];
@@ -569,7 +584,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
 
                   {/* Target Props (match) */}
                   <div style={{ marginBottom: 4 }}>
-                    <span style={{ color: "#22c55e", fontSize: 10 }}>targetProps (match):</span>
+                    <span className="mini-key ok">targetProps (match):</span>
                     <KeyValueEditor
                       entries={t.targetProps ?? {}}
                       onChange={(newProps) => {
@@ -582,7 +597,7 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
 
                   {/* Else Props */}
                   <div>
-                    <span style={{ color: "#f97316", fontSize: 10 }}>elseProps (no match):</span>
+                    <span className="mini-key warn">elseProps (no match):</span>
                     <KeyValueEditor
                       entries={t.elseProps ?? {}}
                       onChange={(newProps) => {
@@ -597,8 +612,8 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
 
               <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
                 <button
-                  className="tool-btn"
-                  style={{ flex: 1, fontSize: 10 }}
+                  className="tool-btn mini"
+                  style={{ flex: 1 }}
                   onClick={() => {
                     const triggers = [...(node.codeOverride?.triggers ?? []), {
                       event: "click",
@@ -614,20 +629,19 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
                   }}
                 >+ trigger</button>
                 <button
-                  className="tool-btn"
-                  style={{ fontSize: 10, color: "#ef4444" }}
+                  className="tool-btn mini danger"
                   onClick={() => u({ "codeOverride": null })}
                 >移除</button>
               </div>
             </div>
           ) : (
-            <button className="tool-btn" style={{ width: "100%", fontSize: 11 }}
+            <button className="tool-btn block"
               onClick={() => u({ "codeOverride": { state: { "active": false }, triggers: [] } })}>
               + Code Override
             </button>
           )}
-        </Field>
-      </div>
+        </div>
+      </Section>
     </div>
   );
 }
@@ -662,7 +676,7 @@ function KeyValueEditor({ entries, onChange }: { entries: Record<string, unknown
       {items.map(([k, v], i) => (
         <div key={i} style={{ display: "flex", gap: 3, marginTop: 2 }}>
           <input
-            style={{ flex: 1.2, background: "#27272a", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 3, padding: "0 3px", fontSize: 10 }}
+            className="mini-input" style={{ flex: 1.2 }}
             value={k} placeholder="style.opacity"
             onChange={(e) => {
               const next = { ...entries };
@@ -672,7 +686,7 @@ function KeyValueEditor({ entries, onChange }: { entries: Record<string, unknown
             }}
           />
           <input
-            style={{ flex: 1, background: "#27272a", color: "#e4e4e7", border: "1px solid var(--panel-border)", borderRadius: 3, padding: "0 3px", fontSize: 10 }}
+            className="mini-input"
             value={String(v)} placeholder="1"
             onChange={(e) => {
               const next = { ...entries, [k]: tryParse(e.target.value) };
@@ -680,7 +694,7 @@ function KeyValueEditor({ entries, onChange }: { entries: Record<string, unknown
             }}
           />
           <button
-            style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontSize: 11, padding: 0 }}
+            className="mini-x"
             onClick={() => {
               const next = { ...entries };
               delete next[k];
@@ -689,7 +703,7 @@ function KeyValueEditor({ entries, onChange }: { entries: Record<string, unknown
           >×</button>
         </div>
       ))}
-      <button className="tool-btn" style={{ fontSize: 9, marginTop: 2 }}
+      <button className="tool-btn mini" style={{ marginTop: 2 }}
         onClick={() => onChange({ ...entries, "style.opacity": "1" })}
       >+ prop</button>
     </div>
