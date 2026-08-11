@@ -151,6 +151,17 @@ async def verify_runtime(html_file: Path) -> dict:
                 if await js("document.getElementById('lf-hydration-data') ? true : false"):
                     break
                 await asyncio.sleep(0.2)
+            await asyncio.sleep(0.4)  # 等运行时 IIFE 执行并启动 WAAPI 动画
+
+            # a0. 入场动画: h1 带 animation, 页面加载后立即检查 (WAAPI 仍在播放)
+            anim_state = await js("""
+                (() => {
+                  const el = document.querySelector('[data-node-id="h1"]');
+                  const at = el && el.getAnimations ? el.getAnimations() : [];
+                  return at.length > 0 ? "playing" : "none";
+                })()
+            """)
+            results["入场动画 WAAPI 播放"] = anim_state == "playing"
 
             # a. codeOverride click
             bg_before = await js("getComputedStyle(document.querySelector('[data-node-id=\"btn-primary\"]')).backgroundColor")
@@ -196,16 +207,6 @@ async def verify_runtime(html_file: Path) -> dict:
             """)
             results["overlay 初始隐藏"] = ov_vis_before == "hidden"
             results["overlay 点击后打开"] = ov_vis_open == "visible"
-
-            # e. 入场动画: h1 带 animation, 运行时 WAAPI 播放
-            anim_state = await js("""
-                (() => {
-                  const el = document.querySelector('[data-node-id="h1"]');
-                  const at = el && el.getAnimations ? el.getAnimations() : [];
-                  return at.length > 0 ? "playing" : "none";
-                })()
-            """)
-            results["入场动画 WAAPI 播放"] = anim_state == "playing"
 
             # f. 数据节点定位锚点存在
             results["data-node-id 锚点保留"] = await js("document.querySelectorAll('[data-node-id]').length > 10")

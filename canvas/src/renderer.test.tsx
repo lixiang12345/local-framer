@@ -383,3 +383,29 @@ describe("NodeView tree rendering", () => {
     expect(markup).toContain("text-decoration:underline");
   });
 });
+
+describe("animation scrollTrigger", () => {
+  it("renders scrollTrigger animations initially paused (等待 IO 进入视口)", () => {
+    const n = node("reveal");
+    n.animation = {
+      type: "fade", duration: 0.8, delay: 0, easing: "ease",
+      springTension: 170, springFriction: 26, springMass: 1,
+      loop: false, scrollTrigger: true, scrollOffset: 100,
+    };
+    const markup = renderToStaticMarkup(<NodeView node={n} />);
+    expect(markup).toContain("animation-play-state:paused");
+    expect(markup).toContain("animation-name:lf-fade-in");
+  });
+
+  it("renders non-scrollTrigger animations running (默认立即播放)", () => {
+    const n = node("instant");
+    n.animation = {
+      type: "slide", duration: 0.6, delay: 0, easing: "spring",
+      springTension: 170, springFriction: 26, springMass: 1,
+      loop: false, scrollTrigger: false, scrollOffset: 0,
+    };
+    const markup = renderToStaticMarkup(<NodeView node={n} />);
+    expect(markup).toContain("animation-name:lf-slide-in");
+    expect(markup).not.toContain("animation-play-state:paused");
+  });
+});

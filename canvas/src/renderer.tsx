@@ -777,10 +777,30 @@ export const NodeView = React.memo(function NodeView({
     ? (anim.loop ? LOOP_ANIM_CLASS[anim.type] : ANIM_CLASS[anim.type]) || ""
     : "";
   const animEasing = anim ? buildEasing(anim.easing, { tension: anim.springTension, friction: anim.springFriction, mass: anim.springMass }) : "ease";
+  // scrollTrigger 入场动画: 初始 paused, 元素进入视口时由 IO 触发播放 (与导出运行时一致)
+  const isScrollAnim = Boolean(anim?.scrollTrigger);
+  const [scrollTriggered, setScrollTriggered] = useState(false);
+  useEffect(() => {
+    if (!isScrollAnim) return;
+    const el = domRef.current;
+    if (!el || !("IntersectionObserver" in window)) { setScrollTriggered(true); return; }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setScrollTriggered(true);
+          io.disconnect();
+        }
+      },
+      { threshold: 0.05, rootMargin: `0px 0px ${anim?.scrollOffset ?? 0}px 0px` },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [isScrollAnim, anim?.scrollOffset]);
   const animStyle = anim
     ? {
         animationName: animClass, animationDuration: `${anim.duration}s`, animationDelay: `${anim.delay}s`,
         animationTimingFunction: animEasing, animationFillMode: "backwards" as const,
+        animationPlayState: isScrollAnim && !scrollTriggered ? ("paused" as const) : undefined,
         animationIterationCount: anim.loop ? "infinite" : undefined,
         animationDirection: anim.loop ? "alternate" : undefined,
       }
