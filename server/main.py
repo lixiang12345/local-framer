@@ -227,6 +227,75 @@ _agent_turn_budget: ContextVar[_AgentTurnBudget | None] = ContextVar(
 )
 
 
+# ---------------------------------------------------------------- 回合协调器 (DA-001)
+
+class TurnCoordinator:
+    """项目级回合协调器: 回合锁 + 单调 turnId + 生命周期状态。
+
+    同一项目同时最多一个变更中的 Agent 回合。第二个回合不排队,
+    而是立即收到结构化 busy 响应,由用户决定等待或停止当前回合。
+    """
+
+    def __init__(self) -> None:
+        self._seq = 0
+        self.turn_id: str | None = None
+        self.state: str | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self.turn_id is not None
+
+    def begin(self) -> str:
+        if self.turn_id is not None:
+            raise RuntimeError("a turn is already active for this project")
+        self._seq += 1
+        self.turn_id = f"turn-{self._seq}"
+        self.state = "preparing"
+        return self.turn_id
+
+    def finish(self) -> None:
+        self.turn_id = None
+        self.state = None
+
+
+def _turn_coordinator(store: Store) -> TurnCoordinator:
+    """Coordinator is project-scoped state, so it lives with the project store."""
+    coordinator = getattr(store, "_turn_coordinator", None)
+    if coordinator is None:
+        coordinator = TurnCoordinator()
+        store._turn_coordinator = coordinator
+    return coordinator
+
+
+_active_coordinator: ContextVar[TurnCoordinator | None] = ContextVar(
+    "active_turn_coordinator", default=None
+)
+
+
+def _active_turn_id() -> str | None:
+    coordinator = _active_coordinator.get()
+    return coordinator.turn_id if coordinator is not None else None
+
+
+async def _transition_turn(ws: WebSocket, state: str, **data: Any) -> None:
+    """Emit a lifecycle transition for the active turn; no-op outside a turn."""
+    coordinator = _active_coordinator.get()
+    if coordinator is None or coordinator.turn_id is None:
+        return
+    coordinator.state = state
+    await _send_agent_event(
+        ws, "turn.state", turnId=coordinator.turn_id, state=state, **data
+    )
+
+
+async def _transition_turn_safe(ws: WebSocket, state: str, **data: Any) -> None:
+    """Terminal transitions must never mask the error being reported."""
+    try:
+        await _transition_turn(ws, state, **data)
+    except Exception:
+        pass
+
+
 async def _execute_command(store: Store, method: str, params: dict) -> Any:
     """Keep network-backed read tools from blocking the canvas event loop."""
     if method == "canvas.screenshot":
@@ -431,6 +500,7 @@ async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
     advisory prompt.
     """
     await _send_agent_event(ws, "canvas.plan_request", plan=plan)
+    await _transition_turn(ws, "awaiting_plan")
     budget = _agent_turn_budget.get()
     if budget is not None:
         budget.pause()
@@ -448,6 +518,7 @@ async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
                 continue
             decision = reply.get("decision")
             if decision == "accept":
+                await _transition_turn(ws, "executing")
                 return
             if decision == "reject":
                 raise _PlanRejected(str(reply.get("reason") or "用户拒绝了方案"))
@@ -1236,6 +1307,21 @@ async def _iterate_model_stream(stream: Any, *, deadline: float):
 
 async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
     """一次 agent 对话轮:streaming 工具调用 → 执行 → 结果回传 → 直到收尾。"""
+    coordinator = _turn_coordinator(store)
+    if coordinator.busy:
+        # DA-001: 项目级回合锁 — 并发的第二个变更回合收到结构化 busy 响应,
+        # 不排队、不写树。同一连接或第二个 Agent WebSocket 都无法绕过。
+        await _send_agent_event(
+            ws,
+            "agent.busy",
+            turnId=coordinator.turn_id,
+            state=coordinator.state,
+            text="另一个生成回合正在进行中。请等待其完成,或先停止当前回合。",
+        )
+        return
+
+    turn_id = coordinator.begin()
+    coordinator_token = _active_coordinator.set(coordinator)
     budget = _AgentTurnBudget(_AGENT_TURN_TIMEOUT)
     budget_token = _agent_turn_budget.set(budget)
     # 消息级回滚基线:本轮开始前拍快照,失败/不满可回滚
@@ -1250,6 +1336,8 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
         return version
 
     try:
+        await _transition_turn(ws, "preparing", version=store.version)
+        await _transition_turn(ws, "executing")
         await _run_agent_turn_inner(store, ws, user_text, images or [])
         turn_ok = True
     except AgentClientDisconnected:
@@ -1260,9 +1348,13 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             await recover_failed_turn()
         except Exception:
             pass
+        await _transition_turn_safe(ws, "rejected", version=store.version)
         try:
             await _send_agent_event(
-                ws, "agent.error", text=f"方案已被拒绝,本轮修改已回滚。{exc}"
+                ws,
+                "agent.error",
+                turnId=turn_id,
+                text=f"方案已被拒绝,本轮修改已回滚。{exc}",
             )
         except Exception:
             pass
@@ -1271,10 +1363,16 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             rolled_back = await recover_failed_turn()
         except Exception:
             rolled_back = None
+        await _transition_turn_safe(
+            ws,
+            "rolled_back" if rolled_back is not None else "failed",
+            version=store.version,
+        )
         try:
             await _send_agent_event(
                 ws,
                 "agent.error",
+                turnId=turn_id,
                 text=(
                     f"本轮生成超过 {_AGENT_TURN_TIMEOUT:g} 秒，已停止。"
                     + ("本轮修改已回滚。" if rolled_back is not None else "")
@@ -1291,16 +1389,24 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             rolled_back = await recover_failed_turn()
         except Exception:
             rolled_back = None
+        await _transition_turn_safe(
+            ws,
+            "rolled_back" if rolled_back is not None else "failed",
+            version=store.version,
+        )
         try:
             prefix = "" if isinstance(e, AgentTimeoutError) else f"agent 调用失败: {type(e).__name__}: "
             await _send_agent_event(
                 ws,
                 "agent.error",
+                turnId=turn_id,
                 text=f"{prefix}{e}" + (" 本轮修改已回滚。" if rolled_back is not None else ""),
             )
         except Exception:
             pass
     finally:
+        coordinator.finish()
+        _active_coordinator.reset(coordinator_token)
         _agent_turn_budget.reset(budget_token)
 
     # 回合成功收尾后: 自动组件化提议
@@ -1592,16 +1698,23 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, im
                                  "content": "[上一轮没有输出。现在必须直接调用写工具，不要重复计划或搜索。]"})
             continue  # 空输出重试,由 max_turns 兜底
         messages.append({"role": "assistant", "content": final_text})
+        await _transition_turn(ws, "review_ready", version=store.version)
         await _send_agent_event(
-            ws, "agent.done", text=final_text, version=store.version
+            ws,
+            "agent.done",
+            text=final_text,
+            version=store.version,
+            turnId=_active_turn_id(),
         )
         return
 
+    await _transition_turn(ws, "review_ready", version=store.version)
     await _send_agent_event(
         ws,
         "agent.done",
         text="已达最大生成轮数,请缩小改动范围。",
         version=store.version,
+        turnId=_active_turn_id(),
     )
 
 
@@ -1838,16 +1951,23 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str,
                 messages.append({"role": "user", "content": retry_instruction})
             continue
         messages.append({"role": "assistant", "content": final_text})
+        await _transition_turn(ws, "review_ready", version=store.version)
         await _send_agent_event(
-            ws, "agent.done", text=final_text, version=store.version
+            ws,
+            "agent.done",
+            text=final_text,
+            version=store.version,
+            turnId=_active_turn_id(),
         )
         return
 
+    await _transition_turn(ws, "review_ready", version=store.version)
     await _send_agent_event(
         ws,
         "agent.done",
         text="已达最大生成轮数,请缩小改动范围。",
         version=store.version,
+        turnId=_active_turn_id(),
     )
 
 

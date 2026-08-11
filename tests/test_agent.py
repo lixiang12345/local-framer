@@ -436,7 +436,9 @@ def test_agent_turn_timeout_does_not_count_waiting_for_user(store, monkeypatch):
 
     asyncio.run(main.run_agent_turn(store, ws, "ask me first"))
 
-    assert [event["event"] for event in ws.sent] == ["agent.done"]
+    # 等待用户回答的时间不计入回合预算 → 不产生超时 agent.error
+    assert all(event["event"] != "agent.error" for event in ws.sent)
+    assert ws.sent[-1]["event"] == "agent.done"
 
 
 def test_successful_tool_round_resets_empty_round_counter(store, monkeypatch):
@@ -668,3 +670,115 @@ def test_failed_turn_rolls_back_writes_and_reports_recovery(store, monkeypatch):
     assert store.snapshot()["root"] == baseline["root"]
     assert any(event["event"] == "agent.error" for event in ws.sent)
     assert any("回滚" in event.get("text", "") for event in ws.sent)
+
+
+def test_second_concurrent_turn_gets_structured_busy(store, monkeypatch):
+    """DA-001: 回合锁 — Plan 等待期间,第二个 Agent 连接收到结构化 busy。"""
+    import asyncio
+    from server import main as server_main
+    from server.main import run_agent_turn
+
+    class GatedPlanWS(FakeWS):
+        def __init__(self):
+            super().__init__()
+            self.reached_wait = None
+            self.gate = None
+
+        async def receive_text(self):
+            self.reached_wait.set()
+            await self.gate.wait()
+            return json.dumps({"type": "plan", "decision": "accept"})
+
+    calls = {"n": 0}
+
+    async def inner(current_store, ws, text, images=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            await server_main._receive_plan_decision(
+                ws, {"title": "Build", "summary": "s", "steps": []}
+            )
+
+    monkeypatch.setattr(server_main, "_run_agent_turn_inner", inner)
+
+    async def scenario():
+        ws1 = GatedPlanWS()
+        ws1.reached_wait = asyncio.Event()
+        ws1.gate = asyncio.Event()
+        ws2 = FakeWS()
+
+        turn_a = asyncio.create_task(run_agent_turn(store, ws1, "build a page"))
+        await asyncio.wait_for(ws1.reached_wait.wait(), timeout=2)
+
+        # A 正在 awaiting_plan — 第二个连接的回合不能执行,收到 busy
+        await run_agent_turn(store, ws2, "sneak in a write")
+        assert [e["event"] for e in ws2.sent] == ["agent.busy"]
+        assert ws2.sent[0]["turnId"] == "turn-1"
+        assert ws2.sent[0]["state"] == "awaiting_plan"
+
+        ws1.gate.set()
+        await asyncio.wait_for(turn_a, timeout=2)
+
+        # 锁已释放:第三个回合正常开始 (不再 busy)
+        ws3 = FakeWS()
+        await run_agent_turn(store, ws3, "next turn")
+        assert all(e["event"] != "agent.busy" for e in ws3.sent)
+        assert any(
+            e["event"] == "turn.state" and e["state"] == "executing"
+            for e in ws3.sent
+        )
+
+    asyncio.run(scenario())
+
+
+def test_turn_lifecycle_states_on_success(store, monkeypatch):
+    """DA-001: 成功回合发出 preparing→executing→review_ready,agent.done 带 turnId。"""
+    import asyncio
+    from server.main import run_agent_turn
+
+    monkeypatch.setenv("LOCAL_FRAMER_API_KEY", "test-fake-key")
+    monkeypatch.setenv("LF_MODEL", "claude-opus-5")
+    _patch([[ev_text("Done.")]])
+    ws = FakeWS()
+
+    asyncio.run(run_agent_turn(store, ws, "hello"))
+
+    states = [
+        (e["turnId"], e["state"]) for e in ws.sent if e["event"] == "turn.state"
+    ]
+    assert states == [
+        ("turn-1", "preparing"),
+        ("turn-1", "executing"),
+        ("turn-1", "review_ready"),
+    ]
+    done = [e for e in ws.sent if e["event"] == "agent.done"]
+    assert done and done[-1]["turnId"] == "turn-1"
+
+
+def test_turn_lock_released_after_failed_turn(store, monkeypatch):
+    """DA-001/DA-002: 失败回合发 rolled_back 终态并释放锁,turnId 单调递增。"""
+    import asyncio
+    from server import main as server_main
+    from server.main import run_agent_turn
+
+    calls = {"n": 0}
+
+    async def flaky_inner(current_store, ws, text, images=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(server_main, "_run_agent_turn_inner", flaky_inner)
+
+    ws1 = FakeWS()
+    asyncio.run(run_agent_turn(store, ws1, "first"))
+    assert any(
+        e["event"] == "turn.state" and e["state"] == "rolled_back" for e in ws1.sent
+    )
+    assert any(e["event"] == "agent.error" for e in ws1.sent)
+
+    ws2 = FakeWS()
+    asyncio.run(run_agent_turn(store, ws2, "second"))
+    assert all(e["event"] != "agent.busy" for e in ws2.sent)
+    assert any(
+        e["event"] == "turn.state" and e["turnId"] == "turn-2" for e in ws2.sent
+    )
