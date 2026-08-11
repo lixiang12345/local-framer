@@ -383,6 +383,16 @@ PARAM_SCHEMAS: dict[str, dict] = {
         "required": ["nodeId"], "additionalProperties": False,
     },
     "breakpoint.list": {"type": "object", "properties": {}, "additionalProperties": False},
+    "breakpoint.create": {
+        "type": "object",
+        "properties": {
+            "breakpointId": {"type": "string", "description": "要创建的断点 id, 如 tablet / mobile (desktop 是主断点, 无需创建)"},
+            "name": {"type": "string", "description": "可选, 显示名"},
+            "width": {"type": "number", "description": "可选, 断点宽度 (px), 默认 768"},
+            "unit": {"type": "string", "description": "可选, 默认 px"},
+        },
+        "required": ["breakpointId"], "additionalProperties": False,
+    },
     "breakpoint.set": {
         "type": "object",
         "properties": {"breakpointId": {"type": "string", "description": "desktop | tablet | mobile"}},
@@ -462,6 +472,7 @@ _DESCRIPTIONS = {
     "node.reorder": "调整节点在父容器中的顺序 (影响自动布局顺序与层叠); action=front/back 或 delta 步进或 index 绝对下标",
     "breakpoint.grid.set": "为断点设置布局参考线网格 (columns 列/rows 行/自定义 + 列数/间距/边距/可见性)",
     "breakpoint.grid.clear": "清除断点的参考线网格",
+    "breakpoint.create": "创建响应式断点 (如 tablet/mobile), 之后可对其设置覆盖; desktop 是主断点无需创建",
     "selection.set": "设置画布选区",
     "selection.get": "读取画布选区",
     "history.undo": "撤销上一步",
@@ -572,7 +583,7 @@ SYSTEM_PROMPT = """You are a senior product designer and design-system engineer.
 - A button is a `Frame` with `htmlTag: "button"` — it renders as a real `<button>`, so do NOT put `href` on button-styled nodes (the link silently drops). For click-through CTAs that are actual links (anchor jump, external URL), prefer a `Text` or plain `Frame` with `href` instead of a `button` node.
 - Use `ComponentInstance` when the visual object is a reusable component with variant/controls; edit instance overrides for one use and the component recipe/source for global changes. Do not mutate component children blindly.
 - Treat `visible`, `position`, parent layout, and `collectionList` as traits that decide layout participation or repeated data behavior; they do not create new visual node types.
-- Build responsive structure in the primary desktop tree, then use sparse `breakpoint.override.set` for tablet/mobile properties. Never insert a new child directly into a replica breakpoint.
+- Build responsive structure in the primary desktop tree, then use `breakpoint.create` to add tablet/mobile targets and sparse `breakpoint.override.set` for their properties. Never insert a new child directly into a replica breakpoint.
 
 ## HERO AND PAGE RHYTHM
 

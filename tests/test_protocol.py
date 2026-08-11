@@ -766,6 +766,35 @@ def test_breakpoint_override_is_sparse_and_persistent(store):
     assert store.get("hero-stack").layout.gap == 24
 
 
+def test_breakpoint_create_creates_and_activates(store):
+    result = call(store, "breakpoint.create", {
+        "breakpointId": "tablet", "width": 834,
+    })
+    assert result["breakpoint"]["id"] == "tablet"
+    assert result["breakpoint"]["width"] == 834.0
+    assert result["activeBreakpoint"] == "tablet"
+    assert any(b.id == "tablet" for b in store.tree.breakpoints)
+    assert store.tree.activeBreakpoint == "tablet"
+
+    # 重复创建报错
+    with pytest.raises(CommandError) as exc:
+        call(store, "breakpoint.create", {"breakpointId": "tablet"})
+    assert exc.value.code == -32602
+
+    # desktop 不可创建
+    with pytest.raises(CommandError) as exc:
+        call(store, "breakpoint.create", {"breakpointId": "desktop"})
+    assert exc.value.code == -32602
+
+    # 创建后即可设置覆盖
+    res = call(store, "breakpoint.override.set", {
+        "breakpointId": "tablet", "nodeId": "hero-stack", "props": {"layout.gap": 16},
+    })
+    assert res.get("error") is None
+    tablet = next(bp for bp in store.tree.breakpoints if bp.id == "tablet")
+    assert tablet.overrides["hero-stack"] == {"layout.gap": 16}
+
+
 def test_legacy_breakpoints_are_migrated_to_primary_replica_roles(store):
     legacy = NodeTree.model_validate({
         **store.tree.model_dump(),
@@ -1087,6 +1116,7 @@ def test_mcp_server_registers_expected_tools():
     assert "cms_item_upsert" in names
     assert "page_create" in names
     assert "page_list" in names
+    assert "breakpoint_create" in names
     assert "history_rollback_turn" in names
     assert "variant_set" in names
     assert "component_auto_propose" in names

@@ -174,6 +174,14 @@ def breakpoint_list() -> dict[str, Any]:
     return _command("breakpoint.list")
 
 
+@_reg("breakpoint_create", "创建响应式断点 (tablet/mobile 等; desktop 是主断点无需创建)")
+def breakpoint_create(breakpointId: str, name: str | None = None,
+                      width: float | None = None, unit: str | None = None) -> dict[str, Any]:
+    return _command("breakpoint.create", {
+        "breakpointId": breakpointId, "name": name, "width": width, "unit": unit,
+    })
+
+
 @_reg("breakpoint_set", "切换当前断点 (desktop/tablet/mobile)")
 def breakpoint_set(breakpointId: str) -> dict[str, Any]:
     return _command("breakpoint.set", {"breakpointId": breakpointId})

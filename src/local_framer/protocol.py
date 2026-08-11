@@ -1305,6 +1305,39 @@ def _breakpoint_grid_clear(store: Store, params: dict) -> dict:
     return {"breakpointId": bp_id, "grid": None, "version": version}
 
 
+@_register("breakpoint.create")
+def _create_breakpoint(store: Store, params: dict) -> dict:
+    """创建响应式断点 (tablet/mobile 等)。desktop 是主断点, 无需创建。"""
+    from .models import Breakpoint
+
+    bid = params.get("breakpointId") or params.get("id")
+    if not bid or not isinstance(bid, str) or not bid.strip():
+        raise CommandError(-32602, "breakpointId 必填 (tablet/mobile/...)")
+    bid = bid.strip()
+    if bid == "desktop":
+        raise CommandError(-32602, "desktop 是主断点, 无需创建")
+    if any(b.id == bid for b in store.tree.breakpoints):
+        raise CommandError(-32602, f"断点已存在: {bid}")
+    try:
+        width = float(params.get("width", 768))
+    except (TypeError, ValueError):
+        raise CommandError(-32602, "width 必须是数字") from None
+
+    bp = Breakpoint(
+        id=bid,
+        name=str(params.get("name") or bid),
+        width=width,
+        unit=str(params.get("unit") or "px"),
+    )
+
+    def mutate(tree: NodeTree):
+        tree.breakpoints.append(bp)
+        tree.activeBreakpoint = bid  # 创建后立即激活, 便于马上做覆盖
+
+    version = store.apply(mutate)
+    return {"breakpoint": bp.model_dump(), "activeBreakpoint": bid, "version": version}
+
+
 @_register("breakpoint.override.set")
 def _set_breakpoint_override(store: Store, params: dict) -> dict:
     breakpoint_id = params["breakpointId"]

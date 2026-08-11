@@ -66,6 +66,35 @@
       }
     },
     {
+      "name": "breakpoint.create",
+      "description": "创建响应式断点 (如 tablet/mobile), 之后可对其设置覆盖; desktop 是主断点无需创建",
+      "params": {
+        "type": "object",
+        "properties": {
+          "breakpointId": {
+            "type": "string",
+            "description": "要创建的断点 id, 如 tablet / mobile (desktop 是主断点, 无需创建)"
+          },
+          "name": {
+            "type": "string",
+            "description": "可选, 显示名"
+          },
+          "width": {
+            "type": "number",
+            "description": "可选, 断点宽度 (px), 默认 768"
+          },
+          "unit": {
+            "type": "string",
+            "description": "可选, 默认 px"
+          }
+        },
+        "required": [
+          "breakpointId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "breakpoint.grid.clear",
       "description": "清除断点的参考线网格",
       "params": {

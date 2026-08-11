@@ -449,6 +449,18 @@ export function App() {
       .catch(() => {});
   }, [activeBp, trackCommandVersion]);
 
+  const handleBpCreate = useCallback(async () => {
+    const input = window.prompt("新建响应式断点 — 格式: 断点id, 宽度px (如 tablet, 834)", "tablet, 834");
+    if (!input) return;
+    const [id, w] = input.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!id) return;
+    const res = await clientRef.current?.command("breakpoint.create", {
+      breakpointId: id,
+      width: w ? Number(w) : undefined,
+    });
+    if (res) trackCommandVersion(res);
+  }, [trackCommandVersion]);
+
   // ---- M5: 组件列表 ----
   const compCmd = useCallback(async (method: string, params: Record<string, unknown>) => {
     return clientRef.current?.command(method, params);
@@ -606,18 +618,23 @@ export function App() {
       <div className="topbar">
         <div className="brand">local<span>·</span>framer</div>
         <span className="badge">v0.1 · 节点 {tree ? countNodes(tree) : "–"} · rev {version}</span>
-        {/* M5 断点切换器 */}
-        {breakpoints.length > 0 && (
-          <span style={{ display: "flex", gap: 2 }}>
-            {breakpoints.map((bp) => (
-              <button key={bp.id} className="tool-btn"
-                style={{ fontSize: 11, padding: "2px 8px", borderColor: activeBp === bp.id ? "var(--accent)" : undefined }}
-                onClick={() => handleBpSwitch(bp.id)} disabled={!connected}>
-                {bp.name} ({bp.width}{bp.unit})
-              </button>
-            ))}
-          </span>
-        )}
+        {/* M5 断点切换器 — desktop 主断点恒显示, 其余断点 + 创建入口 */}
+        <span style={{ display: "flex", gap: 2 }}>
+          <button className="tool-btn"
+            style={{ fontSize: 11, padding: "2px 8px", borderColor: activeBp === "desktop" ? "var(--accent)" : undefined }}
+            onClick={() => handleBpSwitch("desktop")} disabled={!connected} title="桌面主断点">
+            desktop
+          </button>
+          {breakpoints.map((bp) => (
+            <button key={bp.id} className="tool-btn"
+              style={{ fontSize: 11, padding: "2px 8px", borderColor: activeBp === bp.id ? "var(--accent)" : undefined }}
+              onClick={() => handleBpSwitch(bp.id)} disabled={!connected} title={`${bp.width}${bp.unit}`}>
+              {bp.name} ({bp.width}{bp.unit})
+            </button>
+          ))}
+          <button className="tool-btn" style={{ fontSize: 11, padding: "2px 8px" }}
+            onClick={handleBpCreate} disabled={!connected} title="新建断点 (如 tablet/mobile)">＋断点</button>
+        </span>
         <div className="spacer" />
         {/* P3 多页面路由 */}
         {pages.length > 0 && (
