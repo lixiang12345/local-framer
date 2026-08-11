@@ -626,3 +626,45 @@ def test_plan_rejected_rolls_back_turn(store, monkeypatch):
 
     assert store.get("nav-shell") is not None
     assert ws_accept.sent[-1]["event"] == "agent.done"
+
+
+def test_plan_waits_on_agent_socket_without_canvas_membership(store):
+    """The approval gate must not depend on the UI canvas socket registry."""
+    import asyncio
+    from server import main as server_main
+
+    class AcceptPlanWS(FakeWS):
+        async def receive_text(self):
+            return json.dumps({"type": "plan", "decision": "accept"})
+
+    ws = AcceptPlanWS()
+    # A real agent connection is separate from /ws/canvas. The old implementation
+    # returned immediately here and silently bypassed the approval card.
+    asyncio.run(server_main._receive_plan_decision(
+        ws,
+        {"turnId": "turn-1", "title": "Build", "summary": "s", "steps": []},
+    ))
+    assert ws.sent and ws.sent[0]["event"] == "canvas.plan_request"
+
+
+def test_failed_turn_rolls_back_writes_and_reports_recovery(store, monkeypatch):
+    """A provider failure after a write cannot leave a half-completed turn."""
+    import asyncio
+    from server import main as server_main
+    from server.main import run_agent_turn
+    from src.local_framer.models import Node
+
+    baseline = store.snapshot()
+
+    async def write_then_fail(current_store, _ws, _text, _images=None):
+        current_store.apply(lambda tree: tree.root.children.append(
+            Node(id="partial-turn", type="Frame", name="Partial turn")))
+        raise RuntimeError("provider failed after tool execution")
+
+    monkeypatch.setattr(server_main, "_run_agent_turn_inner", write_then_fail)
+    ws = FakeWS()
+    asyncio.run(run_agent_turn(store, ws, "build a page"))
+
+    assert store.snapshot()["root"] == baseline["root"]
+    assert any(event["event"] == "agent.error" for event in ws.sent)
+    assert any("回滚" in event.get("text", "") for event in ws.sent)

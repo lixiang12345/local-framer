@@ -423,10 +423,13 @@ async def _send_agent_event(ws: WebSocket, event: str, **data: Any) -> None:
 
 
 async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
-    """Plan mode: 广播方案并等待用户接受/拒绝。无画布 UI 连接时自动接受。"""
-    if ws not in _canvas_sockets:
-        # 无画布 UI (测试/脚本场景) → 自动接受,不阻塞生成
-        return
+    """Plan mode: 广播方案并等待当前 Agent 通道的用户决定。
+
+    The Agent and Canvas UI use separate WebSockets. Approval therefore belongs
+    to the Agent connection that is paused, rather than to the canvas socket
+    registry. Returning early here would silently turn Plan mode into an
+    advisory prompt.
+    """
     await _send_agent_event(ws, "canvas.plan_request", plan=plan)
     budget = _agent_turn_budget.get()
     if budget is not None:
@@ -1238,14 +1241,23 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
     # 消息级回滚基线:本轮开始前拍快照,失败/不满可回滚
     store.snapshot_turn_baseline()
     turn_ok = False
+
+    async def recover_failed_turn() -> int | None:
+        """Restore the turn baseline and converge every canvas client."""
+        version = store.rollback_turn()
+        if version is not None:
+            await _broadcast_snapshot_await(store)
+        return version
+
     try:
         await _run_agent_turn_inner(store, ws, user_text, images or [])
         turn_ok = True
     except AgentClientDisconnected:
+        await recover_failed_turn()
         raise
     except _PlanRejected as exc:
         try:
-            store.rollback_turn()
+            await recover_failed_turn()
         except Exception:
             pass
         try:
@@ -1256,10 +1268,18 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             pass
     except asyncio.TimeoutError:
         try:
+            rolled_back = await recover_failed_turn()
+        except Exception:
+            rolled_back = None
+        try:
             await _send_agent_event(
                 ws,
                 "agent.error",
-                text=f"本轮生成超过 {_AGENT_TURN_TIMEOUT:g} 秒，已停止。请分段生成后重试。",
+                text=(
+                    f"本轮生成超过 {_AGENT_TURN_TIMEOUT:g} 秒，已停止。"
+                    + ("本轮修改已回滚。" if rolled_back is not None else "")
+                    + "请分段生成后重试。"
+                ),
             )
         except Exception:
             pass
@@ -1268,8 +1288,16 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             import traceback
             traceback.print_exc()
         try:
+            rolled_back = await recover_failed_turn()
+        except Exception:
+            rolled_back = None
+        try:
             prefix = "" if isinstance(e, AgentTimeoutError) else f"agent 调用失败: {type(e).__name__}: "
-            await _send_agent_event(ws, "agent.error", text=f"{prefix}{e}")
+            await _send_agent_event(
+                ws,
+                "agent.error",
+                text=f"{prefix}{e}" + (" 本轮修改已回滚。" if rolled_back is not None else ""),
+            )
         except Exception:
             pass
     finally:
