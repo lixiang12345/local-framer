@@ -107,7 +107,7 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 - **静态 HTML 导出** — 把当前页面渲染捕获为自包含静态 HTML 文件 (内联计算样式, 无 JS 依赖)
 - **参考图多模态** — 面板可附参考图 (自动降采样 ≤1536px), OpenAI/Anthropic 双通道图像输入
 - **变体动画过渡** — 切换 variant 时节点平滑过渡 (位置/尺寸/颜色 320ms)
-- **MCP server** — `python -m src.local_framer.mcp_server` 把画布暴露为 35 个 MCP 工具 (stdio), 与 Web 端同一协议
+- **MCP server** — `python -m src.local_framer.mcp_server` 把画布暴露为 37 个 MCP 工具 (stdio), 与 Web 端同一协议
 - **CMS 真实运行时** — `/cms/collections` `/cms/{id}` `/cms/{id}` (POST) `/cms/{id}/{item}` (DELETE) HTTP API, 与画布共享 Store, 外部客户端可实时读写集合与条目
 - **表单与 Overlay** — 原生表单输入、提交实例、Fixed/Relative Overlay、遮罩关闭与滚动锁定
 - **CMS** — Collection / Variable / Item 数据契约、模板重复、RichText 与图片变量绑定
@@ -124,12 +124,12 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 LF_STATE=canvas/state.empty.json .venv/bin/python -m src.local_framer.mcp_server
 ```
 
-暴露 **35 个工具**, 全部经 `protocol.execute` 走与 Web 端相同的单一契约 — 读取/写入/审计/组件化/多页面/变体/CMS 一应俱全:
+暴露 **37 个工具**, 全部经 `protocol.execute` 走与 Web 端相同的单一契约 — 读取/写入/审计/组件化/多页面/变体/CMS 一应俱全:
 
 | 类别 | 工具 |
 | --- | --- |
-| 读取 | `canvas_get_tree`, `canvas_get_node`, `canvas_styles`, `selection_get`, `breakpoint_list`, `page_list`, `component_list`, `variant_list`, `design_brief_get`, `cms_collection_list` |
-| 写入 | `node_create`, `node_update`, `node_delete`, `node_clone`, `node_reorder`, `canvas_apply_ops` (原子批量), `selection_set`, `breakpoint_set`, `page_create`, `page_rename`, `page_remove`, `variant_define`, `variant_set`, `design_brief_set`, `cms_item_upsert`, `cms_collection_upsert` |
+| 读取 | `canvas_get_tree`, `canvas_get_node`, `canvas_styles`, `canvas_screenshot` (需画布连接, 无连接时降级提示), `selection_get`, `breakpoint_list`, `page_list`, `component_list`, `variant_list`, `design_brief_get`, `cms_collection_list` |
+| 写入 | `node_create`, `node_update`, `node_delete`, `node_clone`, `node_reorder`, `canvas_apply_ops` (原子批量), `selection_set`, `breakpoint_set`, `breakpoint_create`, `page_create`, `page_rename`, `page_remove`, `variant_define`, `variant_set`, `design_brief_set`, `cms_item_upsert`, `cms_collection_upsert` |
 | 质量 | `canvas_audit` (确定性审计) |
 | 组件化 | `component_auto_propose` (相似块扫描), `component_create`, `component_insert` (slots/tokens) |
 | 动效 | `design_animate`, `design_interaction` |
