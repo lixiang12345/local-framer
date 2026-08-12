@@ -2,8 +2,49 @@
 // 支持: thinking 流、activity 高亮、askUser 暂停问答。
 // 插件: toolbar buttons + detail panel from plugin registry。
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { IconAttach, IconBulb, IconCheck, IconPlan, IconRetry, IconRevert, IconSend, IconStop, IconTool } from "./Icons";
+import { IconAttach, IconBulb, IconCheck, IconComponent, IconGrid, IconImage, IconPlan, IconRetry, IconRevert, IconSend, IconShield, IconSparkles, IconStop, IconTool } from "./Icons";
 import { getPlugins } from "./plugins";
+
+function renderToolBadge(method: string | undefined, text: string) {
+  const m = method || "";
+  let label = "应用算法设计";
+  let icon = <IconSparkles size={13} />;
+
+  if (m === "section.create_recipe") {
+    label = "构建 Section 预制区块";
+    icon = <IconComponent size={13} />;
+  } else if (m === "canvas.apply_ops") {
+    label = "应用节点树复合变换";
+    icon = <IconSparkles size={13} />;
+  } else if (m.startsWith("node.create") || m.startsWith("node.update") || m.startsWith("node.clone")) {
+    label = "更新元素结构与属性";
+    icon = <IconSparkles size={13} />;
+  } else if (m.startsWith("assets.")) {
+    label = "检索开放许可素材图片";
+    icon = <IconImage size={13} />;
+  } else if (m.startsWith("icon.")) {
+    label = "放置高保真矢量图标";
+    icon = <IconComponent size={13} />;
+  } else if (m.startsWith("canvas.audit") || m.startsWith("quality.")) {
+    label = "运行 W3C 防撞色与对比度哨卡";
+    icon = <IconShield size={13} />;
+  } else if (m.startsWith("canvas.get_tree") || m.startsWith("selection.")) {
+    label = "读取空间画布布局";
+    icon = <IconGrid size={13} />;
+  } else if (m.startsWith("page.")) {
+    label = "管理页面路由结构";
+    icon = <IconPlan size={13} />;
+  }
+
+  return (
+    <div className="tool-badge-pill">
+      <span className="tool-badge-icon">{icon}</span>
+      <span className="tool-badge-title">{label}</span>
+      {text && <span className="tool-badge-sub">({text})</span>}
+    </div>
+  );
+}
+
 
 // ⑬ 参考图多模态: 把图片降采样为 JPEG dataURL, 控制体积上限
 async function downscaleImage(file: File, maxEdge: number, quality: number): Promise<string> {
@@ -77,16 +118,20 @@ interface ComponentProposal {
   notes?: string;
 }
 
-export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
+export function AgentPanel({ onActivity, fill, onApplySuggestion, externalPrompt, onBusyChange, onActivityText, onStopReady, selectedModel = "deepseek-v4-flash", onModelChange }: {
   onActivity: (nodeIds: string[], active: boolean) => void;
   /** 填满父容器(用于右侧面板 Tab);默认底部固定高度条 */
   fill?: boolean;
   /** P2: 把相似节点组转为可复用组件 */
   onApplySuggestion?: (proposal: ComponentProposal) => Promise<void> | void;
+  externalPrompt?: { text: string; images?: string[]; nonce: number } | null;
+  onBusyChange?: (busy: boolean) => void;
+  onActivityText?: (text: string | null) => void;
+  onStopReady?: (stop: (() => void) | null) => void;
+  selectedModel?: string;
+  onModelChange?: (model: string) => void;
 }) {
-  const [msgs, setMsgs] = useState<Msg[]>([
-    { kind: "agent", text: "我是设计 agent,能直接在你的画布上创建和修改设计。描述你要的页面,或者直接说「改哪里、改成什么样」。" },
-  ]);
+  const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [askUser, setAskUser] = useState<AskUser | null>(null);
@@ -120,6 +165,9 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
   const send = useCallback((text: string) => {
     const t = text.trim();
     if (!t || busy) return;
+    // Clear optimistically before any socket work so a failed/slow send cannot
+    // leave the submitted prompt in the composer.
+    setInput("");
     setMsgs((p) => [...p, { kind: "user", text: t }]);
     setAskUser(null);
     setReview(null);
@@ -129,6 +177,9 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
     thinkingAcc.current = "";
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       const payload: Record<string, unknown> = { type: "prompt", text: t };
+      if (selectedModel) {
+        payload.model = selectedModel;
+      }
       if (refImagesRef.current.length > 0) {
         payload.images = [...refImagesRef.current];
       }
@@ -141,9 +192,9 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
     } else {
       setMsgs((p) => [...p, { kind: "error", text: "agent 通道未连接 (需要后端 + LOCAL_FRAMER_API_KEY)" }]);
       setBusy(false);
+      setActivity(null);
     }
-    setInput("");
-  }, [busy]);
+  }, [busy, selectedModel]);
 
   const sendControl = useCallback((payload: Record<string, unknown>) => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) {
@@ -293,6 +344,14 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
         setActivity({ text: "等待你的回复…", phase: "input" });
         setBusy(false);
         push({ kind: "agent", text: d.question });
+      } else if (d.event === "agent.busy") {
+        // The project-level turn lock rejects a second prompt immediately.
+        // Always release this panel so it remains usable after that response.
+        onActivity([], false);
+        setActivity(null);
+        setBusy(false);
+        setActiveTurnId(null);
+        push({ kind: "error", text: d.text || "已有一个生成回合正在进行,请等待完成或先停止它。" });
       } else if (d.event === "agent.done") {
         onActivity([], false);
         setActivity(null);
@@ -356,7 +415,17 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
         try { plugin.onAgentEvent?.(d as any); } catch { /* plugin shouldn't break the panel */ }
       }
     };
-    ws.onclose = () => { setBusy(false); setActiveTurnId(null); };
+    ws.onerror = () => {
+      setBusy(false);
+      setActiveTurnId(null);
+      setActivity(null);
+    };
+    ws.onclose = () => {
+      onActivity([], false);
+      setBusy(false);
+      setActiveTurnId(null);
+      setActivity(null);
+    };
     return () => ws.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -460,6 +529,18 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
         <div className="agent-head">
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span className="title">Design Agent</span>
+            <select
+              className="lf-select"
+              value={selectedModel}
+              onChange={(ev) => onModelChange?.(ev.target.value)}
+              title="切换 AI 设计 Agent 驱动模型"
+              style={{ fontSize: 10.5, padding: "1px 6px", height: 22, borderRadius: 5 }}
+            >
+              <option value="auto">Auto 智能路由</option>
+              <option value="claude-opus-5">Claude Opus 5.0</option>
+              <option value="claude-opus-4-8">Claude Opus 4.8</option>
+              <option value="gpt-5.6-sol">GPT-5.6 Sol</option>
+            </select>
             {/* Plugin toolbar buttons */}
             {plugins.filter(p => p.renderToolbarButton).map(p => (
               <span key={p.id}>
@@ -487,9 +568,8 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
         <div ref={scrollRef} className="chat-scroll">
           {visibleMsgs.map((m, i) => (
             m.kind === "tool" ? (
-              <div key={i} className="chat-msg tool">
-                <IconTool />
-                <span><span className="m">{m.method}</span> {m.text}</span>
+              <div key={i} style={{ display: "flex", width: "100%" }}>
+                {renderToolBadge(m.method, m.text)}
               </div>
             ) : (
               <div key={i} className={"chat-msg " + m.kind}>{m.text}</div>
@@ -505,14 +585,7 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
           </label>
         </div>
 
-        {/* 空对话时才给提示词入口 — 聊起来之后它们只是噪音 */}
-        {visibleMsgs.length <= 1 && (
-          <div className="chip-row">
-            {SUGGESTIONS.map((s) => (
-              <button key={s} className="chip" disabled={busy} onClick={() => send(s)}>{s}</button>
-            ))}
-          </div>
-        )}
+
 
         <div className="composer">
           {refImages.length > 0 && (

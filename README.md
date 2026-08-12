@@ -102,6 +102,7 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 - **变体** — 节点多组属性覆盖,可切换生效
 - **组件库** — 内置按钮、卡片、导航、split hero、feature mosaic、quote、footer 等 8 个设计 recipe;可从画布提升新组件
 - **Plan mode** — Agent 做复杂改动前先提交方案, 经用户接受后才执行; 拒绝自动回滚本轮
+- **回合生命周期 + 完成门禁** — 项目级回合锁 + 单调 `turnId` + `turn.state` 事件; 一个改过画布的回合必须带**当前版本**的干净 `canvas.audit` 与(有画布连接时)新鲜 `canvas.getLayout` / `canvas.screenshot` 才能收尾, 否则服务端最多追问 2 次, 仍不达标就以 `reviewRequired` 交人工复核(保留改动不回滚)。设计契约与下一步见 [`docs/design-agent-capability.md`](docs/design-agent-capability.md)
 - **自动组件化** — 检测到相似兄弟结构时提议合并为组件, 一键转换 (保序替换为实例)
 - **多页面路由** — root 顶层子树即页面, 顶栏切换/新建/删除; 每页可独立编辑
 - **Framer 对齐的 HTML 导出** — 捕获当前页面为自包含单文件 HTML (内联计算样式 + 内联 hydration 运行时): 导出后 codeOverride / hover-tap 交互 / 入场动画 / overlay 弹层全部真实可运行 (WAAPI 动画 + 事件委托, 零外部依赖, 可离线打开)
@@ -114,7 +115,7 @@ cms.collection.list / cms.collection.upsert / cms.item.upsert
 - **Code Override** — 声明式事件+状态+条件,绑定 click / hover / scroll 交互逻辑
 - **响应式** — desktop/tablet/mobile 真实画布宽度 + 节点级属性覆盖,支持每个断点独立调整方向、间距、尺寸和字体
 - **设计令牌** — 全局颜色 / 字体 / 间距 / 圆角 / 阴影,一键主题化
-- **质量闭环** — 持久化 DesignBrief + 确定性审计(对比度、溢出、断点、媒体、ID、字体尺度) + 浏览器真实 DOM 布局反馈
+- **质量闭环** — 持久化 DesignBrief + 确定性审计(对比度、溢出、断点、媒体、ID、字体尺度、CTA 与容器撞色) + 浏览器真实 DOM 布局反馈; 图片源缺失/加载失败时降级为品牌色占位面而不是碎图
 - **性能** — 变更 ID 级增量同步与结构共享、批量命令单次 clone/单次版本/单次撤销,rAF 拖拽与平移,拖拽时世界坐标缓存,浏览器原生 `content-visibility`,图片延迟解码
 
 ### MCP server(本地画布作为 MCP 工具)

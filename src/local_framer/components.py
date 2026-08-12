@@ -260,3 +260,42 @@ def register_component(component_id: str, node: Node, meta: dict | None = None) 
         "node": node.model_copy(deep=True),
         "description": (meta or {}).get("description", f"自定义组件:{node.name}"),
     }
+
+
+def create_section_recipe(recipe_id: str, props: dict | None = None) -> Node:
+    """Create a high-aesthetic Section Node from built-in recipes with custom titles/copy.
+
+    Supported recipe_id: 'hero_split', 'feature_mosaic', 'bento_grid', 'navbar', 'quote', 'footer'
+    """
+    props = props or {}
+    comp_key = recipe_id if recipe_id in COMPONENTS else f"section/{recipe_id}"
+    if comp_key not in COMPONENTS:
+        comp_key = "section/hero-split"
+
+    base_node = COMPONENTS[comp_key]["node"].model_copy(deep=True)
+    
+    # Customize text fields if props are supplied
+    title_text = props.get("title")
+    subtitle_text = props.get("subtitle") or props.get("body")
+    cta_text = props.get("ctaText")
+
+    for child, _, _ in _walk_nodes(base_node):
+        if title_text and child.name and "title" in child.name.lower() and child.content:
+            child.content = title_text
+        elif subtitle_text and child.name and "body" in child.name.lower() and child.content:
+            child.content = subtitle_text
+        elif cta_text and child.name and "action" in child.name.lower() and child.content:
+            child.content = cta_text
+
+    return base_node
+
+
+def _walk_nodes(root: Node):
+    """Utility to walk a node tree yielding (node, depth, parent)."""
+    stack = [(root, 0, None)]
+    while stack:
+        curr, depth, parent = stack.pop()
+        yield curr, depth, parent
+        for c in reversed(curr.children):
+            stack.append((c, depth + 1, curr))
+

@@ -1,40 +1,103 @@
 /* local·framer 编辑器外壳 — 一套 token 驱动的深色工作台:
    表面按层级提亮, 半径/焦点/滚动条统一, 强调色只用于「当前选中/主操作」。 */
 :root {
-  /* 表面:越靠上层越亮 */
-  --bg: #0F0F12;
-  --canvas-bg: #15151A;
-  --panel: #17171B;
-  --raised: #1F1F25;
-  --raised-hover: #26262E;
-  --panel-border: #26262C;
-  --border-strong: #34343D;
+  /* 黑白灰表面: 极简纯粹 obsidian 深色工作台 */
+  --bg: #0A0A0C;
+  --canvas-bg: #121215;
+  --panel: #161619;
+  --raised: #202024;
+  --raised-hover: #28282D;
+  --panel-border: #26262B;
+  --border-strong: #36363C;
 
-  /* 文本 */
-  --text: #ECECEF;
-  --text-dim: #9797A2;
-  --text-faint: #6A6A75;
+  /* 黑白灰文本 */
+  --text: #F3F4F6;
+  --text-dim: #A1A1AA;
+  --text-faint: #71717A;
 
-  /* 强调色 */
-  --accent: #6E56CF;
-  --accent-hover: #7C66D9;
-  --accent-soft: rgba(110, 86, 207, 0.18);
-  --accent-text: #BDACFF;
+  /* 黑白灰强调色 */
+  --accent: #FFFFFF;
+  --accent-hover: #E5E7EB;
+  --accent-soft: rgba(255, 255, 255, 0.1);
+  --accent-text: #FFFFFF;
 
-  /* 状态 */
-  --ok: #3ECF8E;
-  --danger: #F87171;
-  --info: #7CB2FF;
+  /* 单色系状态 */
+  --ok: #E5E7EB;
+  --danger: #EF4444;
+  --info: #A1A1AA;
 
   /* 形状与节奏 */
   --r-xs: 5px;
   --r-sm: 7px;
   --r-md: 9px;
   --r-lg: 13px;
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-2: 0 12px 32px -8px rgba(0, 0, 0, 0.6);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 12px 32px -8px rgba(0, 0, 0, 0.7);
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
 }
+
+[data-theme="light"] {
+  /* 黑白灰表面: 极简白瓷工作台 */
+  --bg: #FAFAFA;
+  --canvas-bg: #F4F4F5;
+  --panel: #FFFFFF;
+  --raised: #F4F4F5;
+  --raised-hover: #E4E4E7;
+  --panel-border: #E4E4E7;
+  --border-strong: #D4D4D8;
+
+  --text: #09090B;
+  --text-dim: #52525B;
+  --text-faint: #A1A1AA;
+
+  --accent: #09090B;
+  --accent-hover: #27272A;
+  --accent-soft: rgba(9, 9, 11, 0.08);
+  --accent-text: #09090B;
+
+  --ok: #27272A;
+  --danger: #DC2626;
+  --info: #52525B;
+
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --shadow-2: 0 10px 25px -5px rgba(0, 0, 0, 0.08);
+}
+
+/* 人性化 Tool Badge 样式 */
+.tool-badge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--raised);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--r-md);
+  font-size: 11.5px;
+  color: var(--text-dim);
+  box-shadow: var(--shadow-1);
+  animation: lf-fadeIn 0.2s ease-out;
+  margin: 3px 0;
+}
+.tool-badge-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+.tool-badge-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.tool-badge-sub {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+@keyframes lf-fadeIn {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 
 * { box-sizing: border-box; }
 
@@ -84,11 +147,11 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 48px;
-  padding: 0 12px;
-  background: linear-gradient(var(--panel), #141418);
+  height: 44px;
+  padding: 0 14px;
+  background: var(--panel);
   border-bottom: 1px solid var(--panel-border);
-  font-size: 13px;
+  font-size: 12.5px;
   user-select: none;
 }
 .topbar .brand {
@@ -105,8 +168,8 @@ body {
 .topbar .badge {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--text-faint);
-  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-dim);
+  background: var(--raised);
   border: 1px solid var(--panel-border);
   border-radius: var(--r-xs);
   padding: 2px 7px;
@@ -145,14 +208,14 @@ body {
 .tool-btn.active {
   background: var(--accent-soft);
   color: var(--accent-text);
-  border-color: rgba(110, 86, 207, 0.45);
+  border-color: var(--panel-border);
 }
 .tool-btn.primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--bg);
   font-weight: 600;
 }
-.tool-btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: #fff; }
+.tool-btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--bg); }
 .tool-btn.ghost { background: transparent; }
 .tool-btn.ghost:hover:not(:disabled) { background: var(--raised); }
 .tool-btn.block { display: flex; width: 100%; }
@@ -201,12 +264,13 @@ body {
 .seg-btn:hover:not(:disabled):not(.on) { color: var(--text); }
 .seg-btn.on {
   background: var(--accent);
-  color: #fff;
+  color: var(--bg);
+  font-weight: 600;
   box-shadow: var(--shadow-1);
 }
 .seg-btn:disabled { opacity: 0.4; cursor: default; }
-.seg-btn .seg-w { color: rgba(255, 255, 255, 0.55); font-family: var(--font-mono); font-size: 10px; margin-left: 4px; }
-.seg-btn.on .seg-w { color: rgba(255, 255, 255, 0.7); }
+.seg-btn .seg-w { color: var(--text-faint); font-family: var(--font-mono); font-size: 10px; margin-left: 4px; }
+.seg-btn.on .seg-w { color: var(--bg); opacity: 0.8; }
 
 /* 原生下拉在深色里默认是白底, 统一成面板表面 */
 .lf-select {
@@ -236,26 +300,27 @@ body {
 .zoom-pill {
   position: absolute; right: 12px; top: 12px;
   display: flex; align-items: center; gap: 2px;
-  background: rgba(23, 23, 27, 0.88);
+  background: var(--panel);
   border: 1px solid var(--panel-border);
   border-radius: 999px;
-  padding: 3px;
+  padding: 3px 6px;
   box-shadow: var(--shadow-2);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(12px);
   user-select: none;
   z-index: 7;
 }
 .zoom-pill .zoom-val {
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--text-dim);
+  font-weight: 500;
+  color: var(--text);
   min-width: 42px;
   text-align: center;
   cursor: pointer;
   background: none; border: none; padding: 0;
 }
-.zoom-pill .zoom-val:hover { color: var(--text); }
-.zoom-pill .icon-btn { width: 22px; height: 22px; }
+.zoom-pill .zoom-val:hover { color: var(--accent-text); }
+.zoom-pill .icon-btn { width: 22px; height: 22px; color: var(--text); }
 
 /* ---------------- 右侧面板 (Tab) ---------------- */
 .right-panel {
@@ -553,7 +618,10 @@ body {
   white-space: pre-wrap; word-break: break-word;
 }
 .chat-msg.user {
-  align-self: flex-end; background: var(--accent); color: #fff;
+  align-self: flex-end;
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 500;
   border-bottom-right-radius: var(--r-xs);
 }
 .chat-msg.agent { border-bottom-left-radius: var(--r-xs); }

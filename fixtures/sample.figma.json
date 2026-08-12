@@ -59,6 +59,7 @@
                   "width": 80,
                   "height": 32
                 },
+                "textAlignHorizontal": "LEFT",
                 "style": {
                   "fontFamily": "Inter",
                   "fontSize": 20,
@@ -87,6 +88,7 @@
                   "width": 140,
                   "height": 40
                 },
+                "textAlignHorizontal": "LEFT",
                 "style": {
                   "fontFamily": "Inter",
                   "fontSize": 16,
@@ -132,6 +134,7 @@
                   "width": 900,
                   "height": 176
                 },
+                "textAlignHorizontal": "LEFT",
                 "style": {
                   "fontFamily": "Inter",
                   "fontSize": 72,
@@ -160,6 +163,7 @@
                   "width": 700,
                   "height": 36
                 },
+                "textAlignHorizontal": "LEFT",
                 "style": {
                   "fontFamily": "Inter",
                   "fontSize": 24,
@@ -201,6 +205,9 @@
                       "width": 200,
                       "height": 56
                     },
+                    "layoutMode": "HORIZONTAL",
+                    "counterAxisAlignItems": "CENTER",
+                    "primaryAxisAlignItems": "CENTER",
                     "cornerRadius": 12,
                     "fills": [
                       {
@@ -225,6 +232,7 @@
                           "width": 100,
                           "height": 24
                         },
+                        "textAlignHorizontal": "CENTER",
                         "style": {
                           "fontFamily": "Inter",
                           "fontSize": 18,

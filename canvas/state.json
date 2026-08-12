@@ -1504,7 +1504,7 @@
                 "children": [
                   {
                     "id": "btn-primary",
-                    "type": "Frame",
+                    "type": "Stack",
                     "name": "Primary",
                     "htmlTag": null,
                     "semanticRole": null,
@@ -1522,7 +1522,7 @@
                       "heightUnit": "px"
                     },
                     "layout": {
-                      "direction": "none",
+                      "direction": "horizontal",
                       "gap": 0,
                       "padding": {
                         "top": 0,
@@ -1536,8 +1536,8 @@
                         "bottom": 0,
                         "left": 0
                       },
-                      "align": "start",
-                      "justify": "start",
+                      "align": "center",
+                      "justify": "center",
                       "wrap": false,
                       "position": "relative",
                       "aspectRatio": null,
@@ -1754,7 +1754,7 @@
                             "lineHeight": null,
                             "letterSpacing": 0.0,
                             "color": "#FFFFFF",
-                            "textAlign": "left",
+                            "textAlign": "center",
                             "textStroke": null,
                             "textStrokeWidth": 0.0,
                             "textDecoration": "none",
@@ -1871,5 +1871,13 @@
     "notes": "",
     "metadata": {}
   },
-  "collections": []
+  "collections": [],
+  "pages": [
+    {
+      "id": "page1",
+      "name": "Landing",
+      "rootNodeId": "page1"
+    }
+  ],
+  "activePageId": "page1"
 }

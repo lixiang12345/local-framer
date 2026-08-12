@@ -852,14 +852,19 @@ def _contrast_ratio(foreground: str, background: str | None) -> float | None:
 def _is_button_like(node: Node) -> bool:
     """A node acting as a tappable button/CTA surface.
 
-    Conservative: requires an explicit button semantic or a CTA role so ordinary
-    tonal cards (same-color fills on a section) are not misclassified.
+    Conservative: requires an explicit button semantic, onTap action, button-like name,
+    or CTA role so ordinary tonal cards (same-color fills on a section) are not misclassified.
     """
     if node.htmlTag == "button":
         return True
     if node.type in {"Button", "ComponentInstance"}:
         return True
+    if node.onTap:
+        return True
+    if node.name and any(kw in node.name.lower() for kw in ("button", "cta", "action", "btn", "行动按钮", "按钮")):
+        return True
     return _matches_role(node, ("cta", "call-to-action", "button", "primary-action", "行动按钮"))
+
 
 
 def _painted_ancestor_fills(root: Node) -> dict[int, str]:

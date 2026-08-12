@@ -17,14 +17,15 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 def framer_document() -> dict:
     """Framer 形态:节点有 frame/layoutProps/style,children 为数组。"""
     def text(id_: str, name: str, chars: str, size: float, color: str, w: float, h: float,
-             x: float = 0, y: float = 0, weight: int = 400) -> dict:
+             x: float = 0, y: float = 0, weight: int = 400, align: str = "left") -> dict:
         return {
             "id": id_, "type": "webText", "name": name,
             "frame": {"x": x, "y": y, "width": w, "height": h},
             "characters": chars,
             "style": {
                 "textStyle": {"fontFamily": "Inter", "fontSize": size,
-                              "fontWeight": weight, "color": color},
+                              "fontWeight": weight, "color": color,
+                              "textAlign": align},
             },
         }
 
@@ -70,11 +71,17 @@ def framer_document() -> dict:
                                         {
                                             "id": "btn-primary", "type": "webFrame", "name": "Primary",
                                             "frame": {"width": 200, "height": 56},
+                                            # 按钮必须自己居中标签。没有 layoutProps 时导入器
+                                            # 只能退回 direction:none + align:start, 文字会贴在
+                                            # 药丸左上角 — 这是 demo 打开后第一眼就能看到的缺陷。
+                                            "layoutProps": {"direction": "horizontal",
+                                                            "alignment": "center",
+                                                            "distribution": "center"},
                                             "style": {"backgroundColor": "#6E56CF",
                                                       "borderRadius": 12},
                                             "children": [
                                                 text("btn-label", "Label", "Try free", 18,
-                                                     "#FFFFFF", 100, 24),
+                                                     "#FFFFFF", 100, 24, align="center"),
                                             ],
                                         },
                                     ],
@@ -96,10 +103,11 @@ def figma_document() -> dict:
                 "absoluteBoundingBox": {"x": x, "y": y, "width": w, "height": h}, **extra}
 
     def text(id_: str, name: str, chars: str, size: float, color: list, w: float, h: float,
-             x: float = 0, y: float = 0, weight: int = 400) -> dict:
+             x: float = 0, y: float = 0, weight: int = 400, align: str = "left") -> dict:
         return {
             "id": id_, "name": name, "type": "TEXT", "characters": chars,
             "absoluteBoundingBox": {"x": x, "y": y, "width": w, "height": h},
+            "textAlignHorizontal": align.upper(),
             "style": {"fontFamily": "Inter", "fontSize": size, "fontWeight": weight},
             "fills": [{"type": "SOLID", "color": {"r": color[0]/255, "g": color[1]/255,
                                                   "b": color[2]/255, "a": 1}}],
@@ -148,12 +156,17 @@ def figma_document() -> dict:
                                     {
                                         "id": "btn-primary", "name": "Primary", "type": "FRAME",
                                         "absoluteBoundingBox": {"x": 0, "y": 0, "width": 200, "height": 56},
+                                        # 与 Framer 侧等价: 两个源必须提取出同样的
+                                        # direction/align/justify (test_two_sources_extract_identically)。
+                                        "layoutMode": "HORIZONTAL",
+                                        "counterAxisAlignItems": "CENTER",
+                                        "primaryAxisAlignItems": "CENTER",
                                         "cornerRadius": 12,
                                         "fills": [{"type": "SOLID",
                                                    "color": {"r": 110/255, "g": 86/255, "b": 207/255, "a": 1}}],
                                         "children": [
                                             text("btn-label", "Label", "Try free", 18,
-                                                 [255, 255, 255], 100, 24),
+                                                 [255, 255, 255], 100, 24, align="center"),
                                         ],
                                     },
                                 ],

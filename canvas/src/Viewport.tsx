@@ -241,9 +241,22 @@ export function Viewport({
   }, [setView]);
 
   const onWheel = useCallback((ev: React.WheelEvent) => {
-    const rect = containerRef.current!.getBoundingClientRect();
-    zoomAt(ev.clientX - rect.left, ev.clientY - rect.top, Math.exp(-ev.deltaY * 0.002));
-  }, [zoomAt]);
+    ev.preventDefault();
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+
+    if (ev.ctrlKey || ev.metaKey) {
+      // Pinch-zoom or Cmd/Ctrl + wheel -> Zoom canvas at cursor
+      zoomAt(ev.clientX - rect.left, ev.clientY - rect.top, Math.exp(-ev.deltaY * 0.005));
+    } else {
+      // Mac Trackpad two-finger swipe -> Pan canvas vertically and horizontally
+      setView((v) => ({
+        ...v,
+        x: v.x - ev.deltaX,
+        y: v.y - ev.deltaY,
+      }));
+    }
+  }, [zoomAt, setView]);
 
   /** 按钮缩放以视口中心为锚点, 视觉上内容不会往一边跑。 */
   const zoomAtCenter = useCallback((factor: number) => {
@@ -614,6 +627,18 @@ export function Viewport({
     }
   }, [root, selectedId, selectedIds, editingId, view, viewRef]);
 
+  // Smooth scroll into view when Agent activity operates on specific nodes
+  useEffect(() => {
+    if (!activityNodeIds || !activityNodeIds.length) return;
+    const activeId = activityNodeIds[0];
+    const container = containerRef.current;
+    if (!container) return;
+    const el = container.querySelector(`[data-node-id="${activeId}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+    }
+  }, [activityNodeIds]);
+
   // 双击节点 → 画布内文本编辑
   const handleDoubleClick = useCallback((ev: React.MouseEvent) => {
     const target = ev.target as HTMLElement;
@@ -649,7 +674,7 @@ export function Viewport({
         ["se", selRect.w - 4, selRect.h - 4, "nwse-resize"],
       ] as const).map(([k, l, t, cur]) => (
         <div key={k} data-handle={k} onPointerDown={(ev) => onHandleDown(k as ResizeKind, ev)}
-          style={{ position: "absolute", left: l, top: t, width: 10, height: 10, background: "#6E56CF", border: "1px solid #fff", borderRadius: 2, boxSizing: "border-box", pointerEvents: "auto", cursor: cur }} />
+          style={{ position: "absolute", left: l, top: t, width: 10, height: 10, background: "#0066FF", border: "1px solid #fff", borderRadius: 2, boxSizing: "border-box", pointerEvents: "auto", cursor: cur }} />
       ))}
     </div>
   ) : null;
@@ -672,7 +697,7 @@ export function Viewport({
         gridLines.push(
           <div key={`gv${i}`} style={{
             position: "absolute", left: x * view.scale + view.x, top: view.y, width: 1, height: H * view.scale,
-            background: isEdge ? "rgba(110,86,207,0.5)" : "rgba(110,86,207,0.3)", pointerEvents: "none", zIndex: 4,
+            background: isEdge ? "rgba(0,102,255,0.5)" : "rgba(0,102,255,0.25)", pointerEvents: "none", zIndex: 4,
           }} />,
         );
       }
@@ -686,7 +711,7 @@ export function Viewport({
         gridLines.push(
           <div key={`gh${i}`} style={{
             position: "absolute", top: y * view.scale + view.y, left: view.x, height: 1, width: W * view.scale,
-            background: isEdge ? "rgba(110,86,207,0.5)" : "rgba(110,86,207,0.3)", pointerEvents: "none", zIndex: 4,
+            background: isEdge ? "rgba(0,102,255,0.5)" : "rgba(0,102,255,0.25)", pointerEvents: "none", zIndex: 4,
           }} />,
         );
       }
@@ -717,7 +742,7 @@ export function Viewport({
       style={{
         position: "absolute", left: editRect.l, top: editRect.t, width: Math.max(32, editRect.w - 2),
         minHeight: editRect.h - 2, fontSize: editFontSize, lineHeight: editLineHeight,
-        padding: 0, margin: 0, border: "1px solid #6E56CF", background: "rgba(255,255,255,0.92)",
+        padding: 0, margin: 0, border: "1px solid #0066FF", background: "rgba(255,255,255,0.92)",
         color: "inherit", outline: "none", zIndex: 20, boxSizing: "border-box",
         fontFamily: "inherit", resize: "none", whiteSpace: "pre-wrap", overflow: "hidden",
         display: "block",
@@ -757,11 +782,11 @@ export function Viewport({
       {gridLines}
       {handles}
       {multiSelRects.map((r) => (
-        <div key={r.id} style={{ position: "absolute", left: r.l, top: r.t, width: r.w, height: r.h, border: "1px solid rgba(110,86,207,0.55)", boxSizing: "border-box", pointerEvents: "none", zIndex: 4 }} />
+        <div key={r.id} style={{ position: "absolute", left: r.l, top: r.t, width: r.w, height: r.h, border: "1px solid rgba(0,102,255,0.55)", boxSizing: "border-box", pointerEvents: "none", zIndex: 4 }} />
       ))}
       {guides}
       {marqueeRect && (
-        <div style={{ position: "absolute", left: marqueeRect.l, top: marqueeRect.t, width: marqueeRect.w, height: marqueeRect.h, border: "1px solid #6E56CF", background: "rgba(110,86,207,0.08)", pointerEvents: "none", zIndex: 6 }} />
+        <div style={{ position: "absolute", left: marqueeRect.l, top: marqueeRect.t, width: marqueeRect.w, height: marqueeRect.h, border: "1px solid #0066FF", background: "rgba(0,102,255,0.08)", pointerEvents: "none", zIndex: 6 }} />
       )}
       {editor}
 

@@ -721,7 +721,7 @@ export const NodeView = React.memo(function NodeView({
   const item = (asFlexItem || isGrid) ? flexItemStyle(effective) : {};
   const outline = isSelected || isHovered || isActivity
     ? {
-        outline: `2px solid ${isSelected ? "#6E56CF" : isActivity ? "#60a5fa" : "#38BDF8"}`,
+        outline: `2px solid ${isSelected ? "#0066FF" : isActivity ? "#60a5fa" : "rgba(0, 102, 255, 0.6)"}`,
         outlineOffset: -1,
         ...(isActivity ? { boxShadow: "0 0 12px rgba(96,165,250,0.4)", transition: "outline 0.15s, box-shadow 0.15s" } : {}),
       }

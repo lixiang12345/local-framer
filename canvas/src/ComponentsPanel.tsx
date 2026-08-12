@@ -18,27 +18,35 @@ export function ComponentsPanel({ clientCommand, selectedId, fill }: Props) {
   const [open, setOpen] = useState(false);
 
   const refresh = useCallback(async () => {
-    const r = await clientCommand("component.list", {}) as { components: CompInfo[] };
-    setComps(r.components ?? []);
+    try {
+      const r = await clientCommand("component.list", {}) as { components?: CompInfo[] } | undefined;
+      setComps(Array.isArray(r?.components) ? r.components : []);
+    } catch {
+      // The panel can mount before the canvas socket is ready. Retry on the
+      // next tree update instead of throwing during React's effect phase.
+      setComps([]);
+    }
   }, [clientCommand]);
 
   useEffect(() => { refresh(); }, [refresh]);
 
   const insert = async (cid: string) => {
-    await clientCommand("component.insert", { componentId: cid });
+    try { await clientCommand("component.insert", { componentId: cid }); } catch { /* socket may be reconnecting */ }
   };
 
   const promote = async () => {
     if (!selectedId) return;
     const n = name.trim() || "custom";
-    await clientCommand("component.create", {
-      nodeId: selectedId,
-      componentId: n.toLowerCase().replace(/\s+/g, "/"),
-      meta: { description: desc.trim() || `自定义组件: ${n}` },
-    });
-    setName(""); setDesc("");
-    setOpen(false);
-    refresh();
+    try {
+      await clientCommand("component.create", {
+        nodeId: selectedId,
+        componentId: n.toLowerCase().replace(/\s+/g, "/"),
+        meta: { description: desc.trim() || `自定义组件: ${n}` },
+      });
+      setName(""); setDesc("");
+      setOpen(false);
+      await refresh();
+    } catch { /* keep the form open so the user can retry */ }
   };
 
   return (

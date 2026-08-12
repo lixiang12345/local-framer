@@ -185,6 +185,61 @@ export function Inspector({ node, onUpdate, onVariantSet, onVariantDefine, onAni
         </div>
       </Section>
 
+      <Section title="设计令牌 (Design Tokens)">
+        <Field label="快捷填充色">
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+            {[
+              { label: "CTA", color: "#E56555" },
+              { label: "Dark", color: "#171918" },
+              { label: "White", color: "#FFFFFF" },
+              { label: "Subtle", color: "#F8F9FA" },
+              { label: "Muted", color: "#6B7280" },
+            ].map((tok) => (
+              <button
+                key={tok.label}
+                onClick={() => u({ "style.fills": [{ color: tok.color, opacity: 1.0 }] })}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "3px 8px",
+                  borderRadius: 6,
+                  border: "1px solid rgba(255,255,255,0.15)",
+                  background: "#242725",
+                  color: "#E5E7EB",
+                  fontSize: 11,
+                  cursor: "pointer",
+                }}
+              >
+                <span style={{ width: 10, height: 10, borderRadius: "50%", background: tok.color, border: "1px solid rgba(0,0,0,0.2)" }} />
+                {tok.label}
+              </button>
+            ))}
+          </div>
+        </Field>
+        <Field label="快捷圆角">
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+            {[0, 4, 8, 16, 9999].map((r) => (
+              <button
+                key={r}
+                onClick={() => u({ "style.borderRadius": r })}
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: 6,
+                  border: "1px solid rgba(255,255,255,0.15)",
+                  background: node.style.borderRadius === r ? "#E56555" : "#242725",
+                  color: "#FFFFFF",
+                  fontSize: 11,
+                  cursor: "pointer",
+                }}
+              >
+                {r === 9999 ? "Pill" : `${r}px`}
+              </button>
+            ))}
+          </div>
+        </Field>
+      </Section>
+
       {(node.type === "Text" || node.type === "RichText") && (
         <Section title="文字">
           <Field label="文本">

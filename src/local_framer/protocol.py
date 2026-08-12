@@ -1085,6 +1085,48 @@ def _insert_component(store: Store, params: dict) -> dict:
     }
 
 
+@_register("section.create_recipe")
+def _create_section_recipe_handler(store: Store, params: dict) -> dict:
+    from .components import create_section_recipe
+    recipe_id = params.get("recipeId") or "hero_split"
+    props = params.get("props") or {}
+    parent_id = params.get("parentId") or store.tree.active_page().id
+    parent = store.get(parent_id)
+    if not parent:
+        raise CommandError(-32602, f"父节点不存在: {parent_id}")
+
+    recipe_node = create_section_recipe(recipe_id, props)
+
+    import uuid
+    id_map = {}
+
+    def reid_subtree(n: Node) -> Node:
+        new_id = f"{recipe_id}-{uuid.uuid4().hex[:6]}"
+        id_map[n.id] = new_id
+        cloned = n.model_copy(deep=True)
+        cloned.id = new_id
+        cloned.children = [reid_subtree(c) for c in n.children]
+        return cloned
+
+    section_node = reid_subtree(recipe_node)
+
+    def mutate(tree: NodeTree):
+        target_parent = tree.get(parent.id)
+        index = params.get("index")
+        if index is not None and isinstance(index, int) and 0 <= index <= len(target_parent.children):
+            target_parent.children.insert(index, section_node)
+        else:
+            target_parent.children.append(section_node)
+
+    version = store.apply(mutate)
+    return {
+        "nodeId": section_node.id,
+        "recipeId": recipe_id,
+        "version": version,
+    }
+
+
+
 @_register("design.plan")
 def _design_plan(store: Store, params: dict) -> dict:
     """Plan mode: 声明接下来要执行的改动方案 (不修改画布), 等待用户确认。

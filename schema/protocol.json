@@ -1021,6 +1021,54 @@
       }
     },
     {
+      "name": "section.create_recipe",
+      "description": "直接插入高品质 Section 范式 (hero_split/feature_mosaic/bento_grid/navbar/quote/footer), 包含标题、副标题与 CTA",
+      "params": {
+        "type": "object",
+        "properties": {
+          "recipeId": {
+            "type": "string",
+            "enum": [
+              "hero_split",
+              "feature_mosaic",
+              "bento_grid",
+              "navbar",
+              "quote",
+              "footer"
+            ],
+            "description": "高品质 Section 范式 ID"
+          },
+          "parentId": {
+            "type": "string",
+            "description": "挂载的父节点 ID (默认当前 Page)"
+          },
+          "props": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "subtitle": {
+                "type": "string"
+              },
+              "ctaText": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          },
+          "index": {
+            "type": "integer",
+            "description": "插入位置下标"
+          }
+        },
+        "required": [
+          "recipeId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "selection.get",
       "description": "读取画布选区",
       "params": {

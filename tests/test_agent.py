@@ -713,7 +713,7 @@ def test_write_turn_cannot_finish_without_audit(store, monkeypatch):
     # 无浏览器附着时不该因 layout/screenshot 被问责。
     assert done["review"]["gate"]["browserAttached"] is False
     assert not any("screenshot" in f for f in done["review"]["gate"]["failures"])
-    assert "⚠️" in done["text"]
+    assert "[完成门禁未通过]" in done["text"]
     # 收尾前确实向模型追问过 (2 次重试 → 共 4 轮)。
     assert any(e["event"] == "agent.activity" and "门禁" in e.get("text", "") for e in ws.sent)
     assert len(fake.messages.calls) == 4
@@ -923,4 +923,3 @@ def test_turn_lock_released_after_failed_turn(store, monkeypatch):
     assert any(
         e["event"] == "turn.state" and e["turnId"] == "turn-2" for e in ws2.sent
     )
-

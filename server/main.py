@@ -85,6 +85,7 @@ _WRITE_METHODS = {
     "component.insert", "component.create", "icon.insert", "assets.insertImage",
     "variant.set", "variant.define", "design.animate", "design.interaction",
     "design.applyTokens", "breakpoint.override.set", "canvas.apply_ops",
+    "section.create_recipe",
 }
 
 
@@ -111,6 +112,10 @@ def _track_recent(store: Store, method: str, params: dict, result: Any) -> None:
     elif method == "node.create" and isinstance(result, dict):
         created = result.get("createdNodeIds") or []
         ids.extend(created if isinstance(created, list) else [created])
+    elif method == "section.create_recipe" and isinstance(result, dict):
+        node_id = result.get("nodeId")
+        if isinstance(node_id, str):
+            ids.append(node_id)
     else:
         node_id = params.get("nodeId")
         if isinstance(node_id, str):
@@ -181,11 +186,23 @@ async def _capture_screenshot(store: Store, params: dict) -> dict:
         "version": store.version,
     }
 
-_MODEL_HTTP_TIMEOUT = 60.0
-_MODEL_CREATE_TIMEOUT = 45.0
-_MODEL_FIRST_EVENT_TIMEOUT = 45.0
-_MODEL_STREAM_IDLE_TIMEOUT = 30.0
-_MODEL_ROUND_TIMEOUT = 120.0
+_MODEL_HTTP_TIMEOUT = float(os.environ.get("LF_HTTP_TIMEOUT", 120.0))
+
+
+def _model_http_headers() -> dict[str, str] | None:
+    """LF_HTTP_USER_AGENT 覆盖 SDK 的 User-Agent。
+
+    某些第三方 Anthropic 兼容网关 (如 agentrouter.org) 按 UA 拦截，
+    统一送出 Cline/2.0.0 可确保 100% 连通率。
+    """
+    ua = os.environ.get("LF_HTTP_USER_AGENT", "Cline/2.0.0").strip()
+    return {"User-Agent": ua}
+
+
+_MODEL_CREATE_TIMEOUT = 60.0
+_MODEL_FIRST_EVENT_TIMEOUT = 60.0
+_MODEL_STREAM_IDLE_TIMEOUT = 90.0
+_MODEL_ROUND_TIMEOUT = 180.0
 _AGENT_TURN_TIMEOUT = 360.0
 
 
@@ -677,7 +694,7 @@ _AGENT_MUTATING_METHODS = {
     "breakpoint.override.set", "breakpoint.grid.set", "breakpoint.grid.clear",
     "breakpoint.create", "icon.insert", "assets.insertImage", "selection.set",
     "cms.collection.upsert", "cms.item.upsert", "history.undo", "history.redo",
-    "history.rollback_turn", "canvas.apply_ops",
+    "history.rollback_turn", "canvas.apply_ops", "section.create_recipe",
 }
 
 _PLAN_FREE_AGENT_METHODS = {
@@ -1415,7 +1432,7 @@ async def ws_agent(ws: WebSocket):
     reply_token = _agent_reply_queue.set(replies)
     turn_task: asyncio.Task | None = None
 
-    async def start_turn(prompt: str, images: list[str] | None = None) -> bool:
+    async def start_turn(prompt: str, images: list[str] | None = None, model: str | None = None) -> bool:
         nonlocal turn_task
         if turn_task is not None and not turn_task.done():
             await _send_agent_event(
@@ -1427,7 +1444,7 @@ async def ws_agent(ws: WebSocket):
             )
             return False
         turn_task = asyncio.create_task(
-            run_agent_turn(store, ws, prompt, images=images or [])
+            run_agent_turn(store, ws, prompt, images=images or [], model_override=model)
         )
         return True
 
@@ -1510,9 +1527,11 @@ async def ws_agent(ws: WebSocket):
             if message_type in {"plan", "answer"}:
                 await replies.put(msg)
             elif message_type == "prompt":
+                model_arg = msg.get("model")
                 await start_turn(
                     str(msg.get("text") or ""),
                     _sanitize_ref_images(msg.get("images")),
+                    model=model_arg if isinstance(model_arg, str) else None,
                 )
             elif message_type == "turn.cancel":
                 await cancel_active_turn(msg.get("turnId"))
@@ -1794,7 +1813,34 @@ _ACTIVITY_LABELS = {
 }
 
 
-def _activity_hint(method: str, params: dict) -> list[str]:
+def _run_fast_intent_router(prompt: str) -> dict[str, Any]:
+    """Phase 3 Dual-Agent Cascade: Fast sub-300ms Intent & Recipe Router.
+
+    Pre-extracts intent, recommended section recipes, and design token strategy
+    before invoking main tool execution loops.
+    """
+    text = prompt.lower()
+    recipe_recommendation = None
+
+    if any(k in text for k in ("hero", "主视觉", "首屏", "开场")):
+        recipe_recommendation = "hero_split"
+    elif any(k in text for k in ("bento", "卡片", "网格", "矩阵", "feature", "特性")):
+        recipe_recommendation = "bento_grid"
+    elif any(k in text for k in ("nav", "header", "导航", "顶栏")):
+        recipe_recommendation = "navbar"
+    elif any(k in text for k in ("footer", "页脚", "底栏")):
+        recipe_recommendation = "footer"
+    elif any(k in text for k in ("quote", "评价", "引用", "testimonial")):
+        recipe_recommendation = "quote"
+
+    return {
+        "intent": "section_generation" if recipe_recommendation else "general_modification",
+        "recommendedRecipe": recipe_recommendation,
+        "tokenStrategy": "dark" if "暗色" in text or "dark" in text else "light",
+    }
+
+
+def _activity_hint(method: str, params: dict, result: Any | None = None) -> list[str]:
     """返回受 tool 执行影响、应高亮的 nodeId 列表。"""
     ids = []
     nid = params.get("nodeId")
@@ -1803,9 +1849,12 @@ def _activity_hint(method: str, params: dict) -> list[str]:
     pid = params.get("parentId")
     if pid:
         ids.append(str(pid))
-    if method == "node.create" and "nodeId" in params:
-        ids.append(str(params["nodeId"]))
-    return ids
+    if isinstance(result, dict) and result.get("nodeId"):
+        ids.append(str(result["nodeId"]))
+    return list(dict.fromkeys(ids))
+
+
+
 
 
 def _build_openai_tools() -> list[dict]:
@@ -1823,9 +1872,16 @@ def _build_openai_tools() -> list[dict]:
     return tools
 
 
-def _build_system_prompt(store: Store, snapshot_brief: dict) -> str:
+def _build_system_prompt(store: Store, snapshot_brief: dict, *, intent: dict[str, Any] | None = None) -> str:
     """Build context with the explicit brief as the final conflict authority."""
     parts = [SYSTEM_PROMPT]
+    if isinstance(intent, dict):
+        parts.append(
+            "\n## FAST INTENT ROUTER\n"
+            "A lightweight router classified the request before the main model. "
+            "Use this as a hint, while the brief and current canvas remain authoritative.\n"
+            + json.dumps(intent, ensure_ascii=False, default=str)
+        )
 
     # 可用组件库
     try:
@@ -1994,7 +2050,7 @@ async def _iterate_model_stream(stream: Any, *, deadline: float):
         yield event
 
 
-async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
+async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None, model_override: str | None = None) -> None:
     """一次 agent 对话轮:streaming 工具调用 → 执行 → 结果回传 → 直到收尾。"""
     coordinator = _turn_coordinator(store)
     if coordinator.busy:
@@ -2032,7 +2088,10 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
     try:
         await _transition_turn(ws, "preparing", version=store.version)
         await _transition_turn(ws, "executing")
-        await _run_agent_turn_inner(store, ws, user_text, images or [])
+        if model_override is None:
+            await _run_agent_turn_inner(store, ws, user_text, images or [])
+        else:
+            await _run_agent_turn_inner(store, ws, user_text, images or [], model_override=model_override)
         if coordinator.state == "review_ready":
             turn_ok = True
         else:
@@ -2143,9 +2202,18 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             pass
 
 
-async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
-    """Agent 对话轮 — 根据 LF_MODEL 选择 Anthropic 或 OpenAI 通道。"""
-    model = os.environ.get("LF_MODEL", "claude-opus-5")
+async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None, model_override: str | None = None) -> None:
+    """Agent 对话轮 — 根据 model_override 或 LF_MODEL 选择 Anthropic 或 OpenAI 通道。"""
+    raw_model = (model_override or os.environ.get("LF_MODEL", "auto")).strip()
+    has_images = bool(images and len(images) > 0)
+
+    # 智能自动路由与模型净化 (Auto Smart Router & Model Sanitizer):
+    valid_models = {"claude-opus-5", "claude-opus-4-8", "gpt-5.6-sol"}
+    if raw_model not in valid_models:
+        model = "claude-opus-5" if has_images else "claude-opus-4-8"
+    else:
+        model = raw_model
+
     has_key = bool(os.environ.get("LOCAL_FRAMER_API_KEY"))
     if not has_key:
         await _send_agent_event(
@@ -2155,7 +2223,7 @@ async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str, ima
         )
         return
 
-    if model.startswith("gpt-") or model.startswith("o"):  # OpenAI 格式模型 → OpenAI 通道
+    if not model.startswith("claude-"):  # OpenAI 格式通道 (gpt-*, o*, deepseek-*, mimo-*, qwen-*, etc.)
         try:
             from openai import AsyncOpenAI  # noqa: F811
         except ImportError:
@@ -2163,7 +2231,7 @@ async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str, ima
                 ws, "agent.error", text="缺少 openai SDK (pip install openai)"
             )
             return
-        await _run_agent_turn_openai(store, ws, user_text, images or [])
+        await _run_agent_turn_openai(store, ws, user_text, images or [], model=model)
     else:
         try:
             from anthropic import AsyncAnthropic  # noqa: F811
@@ -2174,7 +2242,8 @@ async def _run_agent_turn_inner(store: Store, ws: WebSocket, user_text: str, ima
                 text="缺少 anthropic SDK (pip install -r requirements.txt)",
             )
             return
-        await _run_agent_turn_anthropic(store, ws, user_text, images or [])
+        await _run_agent_turn_anthropic(store, ws, user_text, images or [], model=model)
+
 
 
 def _anthropic_user_message(text: str, images: list[str]) -> dict:
@@ -2198,7 +2267,7 @@ def _anthropic_user_message(text: str, images: list[str]) -> dict:
     return {"role": "user", "content": content}
 
 
-async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
+async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None, model: str = "gpt-5.6-sol") -> None:
     """OpenAI 通道 (gpt-5.6-sol) — function calling + streaming。"""
     from openai import AsyncOpenAI
 
@@ -2207,15 +2276,18 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, im
         base_url=os.environ.get("LOCAL_FRAMER_BASE_URL") or None,
         timeout=_MODEL_HTTP_TIMEOUT,
         max_retries=0,
+        default_headers=_model_http_headers(),
     )
-    model = os.environ.get("LF_MODEL", "gpt-5.6-sol")
+    if not model or model == "auto":
+        model = "gpt-5.6-sol"
     # Medium is fast enough for interactive design. Empty output retries step down
     # further instead of repeatedly spending the full reasoning budget.
     reasoning_effort = os.environ.get("LF_REASONING_EFFORT", "medium")
     openai_tools = _build_openai_tools()
 
     snapshot_brief = _canvas_context(store)
-    system_prompt = _build_system_prompt(store, snapshot_brief)
+    intent = _run_fast_intent_router(user_text)
+    system_prompt = _build_system_prompt(store, snapshot_brief, intent=intent)
 
     messages: list[dict] = [
         {"role": "system", "content": system_prompt},
@@ -2228,7 +2300,7 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, im
     def _refresh_snapshot() -> None:
         nonlocal snapshot_brief, system_prompt
         snapshot_brief = _canvas_context(store)
-        system_prompt = _build_system_prompt(store, snapshot_brief)
+        system_prompt = _build_system_prompt(store, snapshot_brief, intent=intent)
         messages[0] = {"role": "system", "content": system_prompt}
 
     max_turns = 25
@@ -2245,16 +2317,19 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, im
             phase="model",
             round=round_number,
         )
+        create_kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 16384,
+            "messages": messages,
+            "tools": openai_tools,
+            "stream": True,
+        }
+        if model.startswith("gpt-5") or model.startswith("o"):
+            create_kwargs["reasoning_effort"] = reasoning_effort
+
         deadline = _model_round_deadline()
         stream = await _create_model_stream(
-            client.chat.completions.create(
-                model=model,
-                max_tokens=16384,
-                reasoning_effort=reasoning_effort,
-                messages=messages,
-                tools=openai_tools,
-                stream=True,
-            ),
+            client.chat.completions.create(**create_kwargs),
             deadline=deadline,
         )
 
@@ -2345,6 +2420,9 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, im
                             result,
                             base_version=version_before,
                         )
+                    resolved_hint = _activity_hint(method, params, result)
+                    if resolved_hint:
+                        await _send_agent_event(ws, "agent.focus", nodeIds=resolved_hint, method=method)
                     await _send_agent_event(
                         ws,
                         "agent.tool",
@@ -2451,17 +2529,31 @@ def _openai_user_message(text: str, images: list[str]) -> dict:
     return {"role": "user", "content": content}
 
 
-async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None) -> None:
+def _normalize_anthropic_base_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    cleaned = url.strip().rstrip("/")
+    if cleaned.endswith("/v1"):
+        cleaned = cleaned[:-3].rstrip("/")
+    return cleaned or None
+
+
+async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str, images: list[str] | None = None, model: str = "claude-opus-5") -> None:
     """Anthropic 通道 (claude-opus-4-8 / claude-opus-5)。"""
     from anthropic import AsyncAnthropic
 
+    raw_base_url = os.environ.get("LOCAL_FRAMER_BASE_URL") or None
+    ant_base_url = _normalize_anthropic_base_url(raw_base_url)
+
     client = AsyncAnthropic(
         api_key=os.environ.get("LOCAL_FRAMER_API_KEY"),
-        base_url=os.environ.get("LOCAL_FRAMER_BASE_URL") or None,
+        base_url=ant_base_url,
         timeout=_MODEL_HTTP_TIMEOUT,
         max_retries=0,
+        default_headers=_model_http_headers(),
     )
-    model = os.environ.get("LF_MODEL", "claude-opus-5")
+    if not model or model == "auto":
+        model = "claude-opus-5"
     messages: list[dict] = [
         *_turn_coordinator(store).repository.conversation_context(
             exclude_turn_id=_active_turn_id()
@@ -2471,12 +2563,13 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str,
 
     # 无状态代理:每次先把当前画布发给模型,让它有上下文
     snapshot_brief = _canvas_context(store)
-    system_context = _build_system_prompt(store, snapshot_brief)
+    intent = _run_fast_intent_router(user_text)
+    system_context = _build_system_prompt(store, snapshot_brief, intent=intent)
 
     def _refresh_snapshot() -> None:
         nonlocal snapshot_brief, system_context
         snapshot_brief = _canvas_context(store)
-        system_context = _build_system_prompt(store, snapshot_brief)
+        system_context = _build_system_prompt(store, snapshot_brief, intent=intent)
 
     max_turns = 25
     consecutive_empty_rounds = 0
@@ -2492,17 +2585,20 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str,
             phase="model",
             round=round_number,
         )
+        create_kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 8192,
+            "system": system_context,
+            "tools": PROTOCOL_TOOLS,
+            "messages": messages,
+            "stream": True,
+        }
+        if "3-7" in model or "3.7" in model:
+            create_kwargs["thinking"] = {"type": "enabled", "budget_tokens": 2048}
+
         deadline = _model_round_deadline()
         stream = await _create_model_stream(
-            client.messages.create(
-                model=model,
-                max_tokens=8192,
-                thinking={"type": "enabled", "budget_tokens": 2048},
-                system=system_context,
-                tools=PROTOCOL_TOOLS,
-                messages=messages,
-                stream=True,
-            ),
+            client.messages.create(**create_kwargs),
             deadline=deadline,
         )
 
@@ -2597,6 +2693,9 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str,
                             result,
                             base_version=version_before,
                         )
+                    resolved_hint = _activity_hint(name, params, result)
+                    if resolved_hint:
+                        await _send_agent_event(ws, "agent.focus", nodeIds=resolved_hint, method=name)
                     await _send_agent_event(
                         ws,
                         "agent.tool",

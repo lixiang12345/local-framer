@@ -459,9 +459,33 @@ PARAM_SCHEMAS: dict[str, dict] = {
         },
         "required": ["iconName"], "additionalProperties": False,
     },
+    "section.create_recipe": {
+        "type": "object",
+        "properties": {
+            "recipeId": {
+                "type": "string",
+                "enum": ["hero_split", "feature_mosaic", "bento_grid", "navbar", "quote", "footer"],
+                "description": "高品质 Section 范式 ID",
+            },
+            "parentId": {"type": "string", "description": "挂载的父节点 ID (默认当前 Page)"},
+            "props": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "subtitle": {"type": "string"},
+                    "ctaText": {"type": "string"},
+                },
+                "additionalProperties": True,
+            },
+            "index": {"type": "integer", "description": "插入位置下标"},
+        },
+        "required": ["recipeId"],
+        "additionalProperties": False,
+    },
 }
 
 _DESCRIPTIONS = {
+    "section.create_recipe": "直接插入高品质 Section 范式 (hero_split/feature_mosaic/bento_grid/navbar/quote/footer), 包含标题、副标题与 CTA",
     "canvas.get_tree": "读取画布当前完整节点树",
     "canvas.get_node": "读取单个节点",
     "canvas.audit": "运行确定性设计质量检查 (响应式、对比度、溢出、重复 id 等)",
@@ -547,6 +571,11 @@ PROTOCOL_TOOLS = build_tools()
 
 
 SYSTEM_PROMPT = """You are a senior product designer and design-system engineer. Your job is to make a page that is specific to its product, audience, content, and references. A structurally valid canvas is not automatically a good design.
+
+## SPEED & EFFICIENCY DIRECTIVES
+
+- For section creation (hero, bento, navbar, footer, quote), immediately call `section.create_recipe` or `canvas.apply_ops`. Do NOT spend model rounds outputting lengthy manual color luminance calculations.
+- Always prefer pre-calculated Design Tokens (`surface.primary`, `accent.cta`, `text.primary`, `border.subtle`) which satisfy W3C contrast standards out-of-the-box.
 
 ## REQUIRED WORKFLOW
 

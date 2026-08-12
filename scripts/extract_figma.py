@@ -122,6 +122,16 @@ def _justify_of(v: str) -> str:
     return "start"
 
 
+def _text_align_of(v: Any) -> str:
+    """Figma 还有 JUSTIFIED,而模型只收 left|center|right — 不收敛会直接抛验证错。"""
+    s = str(v or "").lower()
+    if s == "center":
+        return "center"
+    if s == "right":
+        return "right"
+    return "left"
+
+
 def fill_of(d: dict) -> Optional[str]:
     fills = d.get("fills") or []
     solid = next((f for f in fills if f.get("type") == "SOLID" and f.get("visible", True)), None)
@@ -172,7 +182,7 @@ def style_of(d: dict) -> Style:
             letterSpacing=num(s.get("letterSpacing", 0)),
             color=color_to_css((d.get("fills") or [{}])[0].get("color"),
                                (d.get("fills") or [{}])[0].get("opacity")) or "#111111",
-            textAlign=str(d.get("textAlignHorizontal", "LEFT")).lower(),
+            textAlign=_text_align_of(d.get("textAlignHorizontal")),
         )
 
     border = next((f for f in d.get("strokes") or [] if f.get("type") == "SOLID"), None)

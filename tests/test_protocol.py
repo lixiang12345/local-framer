@@ -1154,3 +1154,20 @@ def test_mcp_server_registers_expected_tools():
     assert "variant_set" in names
     assert "component_auto_propose" in names
     assert len(names) >= 30
+
+
+def test_section_create_recipe_protocol(store):
+    res = call(store, "section.create_recipe", {
+        "recipeId": "hero_split",
+        "props": {
+            "title": "Build Future Products",
+            "subtitle": "High aesthetic design agent engine.",
+            "ctaText": "Get Started Now",
+        }
+    })
+    assert res["nodeId"] is not None
+    assert res["recipeId"] == "hero_split"
+    created_node = store.get(res["nodeId"])
+    assert created_node is not None
+    assert created_node.type == "Component" or created_node.type == "Frame"
+

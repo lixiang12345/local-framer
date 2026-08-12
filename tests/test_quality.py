@@ -657,3 +657,39 @@ def test_flags_missing_image_alt_and_horizontal_band_dominance():
 
     assert "missing-image-alt" in codes
     assert "overused-horizontal-bands" in codes
+
+
+def test_design_tokens_module():
+    from src.local_framer.tokens import resolve_color_token, get_design_system_summary
+    assert resolve_color_token("accent.cta") == "#E56555"
+    assert resolve_color_token("surface.primary", is_dark=True) == "#171918"
+    summary = get_design_system_summary()
+    assert "accent.cta" in summary["color_tokens"]
+    assert 16 in summary["spacing_scale"]
+
+
+def test_cta_name_collision_detection():
+    container = Node(
+        id="cta-section",
+        type="Frame",
+        name="Test Ride CTA",
+        frame=Rect(width=1200, height=400),
+        style=Style(fills=[Fill(color="#E56555")]),
+        children=[
+            Node(
+                id="cta-btn",
+                type="Frame",
+                name="CTA Action Button",
+                frame=Rect(width=200, height=50),
+                style=Style(fills=[Fill(color="#E56555")]),
+                children=[
+                    Node(id="btn-text", type="Text", content="Book Ride", style=Style(text=TextStyle(color="#FFFFFF"))),
+                ],
+            )
+        ],
+    )
+    tree = _tree([container])
+    report = audit_tree(tree)
+    codes = {issue["code"] for issue in report["issues"]}
+    assert "cta-collides-with-container" in codes
+

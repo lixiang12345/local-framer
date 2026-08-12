@@ -95,3 +95,20 @@ export function IconCheck({ size = 13 }: IconProps) {
 export function IconRevert({ size = 13 }: IconProps) {
   return <svg {...base(size)}><path d="M3.2 7.2h6.3a3.4 3.4 0 0 1 0 6.8H6" /><path d="M5.8 4.2 2.9 7.1l2.9 2.9" /></svg>;
 }
+
+export function IconSun({ size = 14 }: IconProps) {
+  return <svg {...base(size)}><circle cx="8" cy="8" r="3" /><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" /></svg>;
+}
+export function IconMoon({ size = 14 }: IconProps) {
+  return <svg {...base(size)}><path d="M12.3 9.4A5.5 5.5 0 1 1 6.6 3.7a4.4 4.4 0 0 0 5.7 5.7Z" /></svg>;
+}
+export function IconSparkles({ size = 14 }: IconProps) {
+  return <svg {...base(size)}><path d="M8 2.2l1 2.8 2.8 1-2.8 1L8 9.8l-1-2.8L4.2 6l2.8-1L8 2.2ZM12.2 10.2l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6Z" /></svg>;
+}
+export function IconImage({ size = 14 }: IconProps) {
+  return <svg {...base(size)}><rect x="2.5" y="2.5" width="11" height="11" rx="1.6" /><circle cx="5.5" cy="5.5" r="1" /><path d="M13.5 10.5l-3-3-5 5" /></svg>;
+}
+export function IconShield({ size = 14 }: IconProps) {
+  return <svg {...base(size)}><path d="M8 2.5s4.5 1 5.5 1.5v4c0 3.5-3.5 5.5-5.5 6.5C6 13.5 2.5 11.5 2.5 8V4C3.5 3.5 8 2.5 8 2.5Z" /></svg>;
+}
+

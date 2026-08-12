@@ -10,7 +10,7 @@ import { Inspector } from "./Inspector";
 import { AgentPanel } from "./AgentPanel";
 import { ComponentsPanel } from "./ComponentsPanel";
 import { RightPanel } from "./RightPanel";
-import { IconChat, IconComponent, IconCopy, IconExport, IconGrid, IconPalette, IconPlus, IconRedo, IconTrash, IconUndo } from "./Icons";
+import { IconChat, IconComponent, IconCopy, IconExport, IconGrid, IconMoon, IconPalette, IconPlus, IconRedo, IconSun, IconTrash, IconUndo } from "./Icons";
 import { getPlugins } from "./plugins";
 import {
   applyBreakpoint,
@@ -54,6 +54,30 @@ export function App() {
   // P1: 多选 + 画布内文本编辑
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+
+  // 主题自适应控制: dark | light
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      return next;
+    });
+  }, []);
+
+  // AI Agent 模型切换控制
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    const saved = localStorage.getItem("lf_model");
+    const valid = ["auto", "claude-opus-5", "claude-opus-4-8", "gpt-5.6-sol"];
+    if (saved && valid.includes(saved)) return saved;
+    localStorage.setItem("lf_model", "auto");
+    return "auto";
+  });
+  const handleModelChange = useCallback((newModel: string) => {
+    setSelectedModel(newModel);
+    localStorage.setItem("lf_model", newModel);
+  }, []);
+
 
   const treeRef = useRef<LFNode | null>(null);
   const versionRef = useRef(0);
@@ -181,9 +205,17 @@ export function App() {
     const unsubShot = client.on("canvas.screenshot_request", (ev: ServerEvent) => {
       void handleScreenshotRequest(ev);
     });
+    const unsubActivity = client.on("agent.activity", (ev: ServerEvent) => {
+      const ids = Array.isArray(ev.nodeIds) ? (ev.nodeIds as string[]) : [];
+      setActivityNodeIds(ids);
+    });
+    const unsubFocus = client.on("agent.focus", (ev: ServerEvent) => {
+      const ids = Array.isArray(ev.nodeIds) ? (ev.nodeIds as string[]) : [];
+      setActivityNodeIds(ids);
+    });
 
     client.connect(WS_URL);
-    return () => { unsubSnapshot(); unsubDelta(); unsubShot(); client.close?.(); };
+    return () => { unsubSnapshot(); unsubDelta(); unsubShot(); unsubActivity(); unsubFocus(); client.close?.(); };
   }, [applySnapshot, recoverSnapshot]);
 
   // 兜底:WebSocket 不可用时走 REST
@@ -654,7 +686,10 @@ export function App() {
   return (
     <div className="app">
       <div className="topbar">
-        <div className="brand">local<span>·</span>framer</div>
+        <div className="brand" style={{ display: "flex", flexDirection: "column", gap: 0, lineHeight: 1.1 }}>
+          <div style={{ display: "flex", alignItems: "center" }}>local<span>·</span>framer</div>
+          <span style={{ fontSize: 9.5, color: "var(--text-faint)", fontWeight: 400, letterSpacing: "0.02em" }}>AI Design Agent</span>
+        </div>
         <span className="badge">{tree ? countNodes(tree) : "–"} 节点 · rev {version}</span>
 
         <div className="tb-divider" />
@@ -704,9 +739,26 @@ export function App() {
           <button className="icon-btn danger" onClick={deleteSelected} disabled={!selectedIds.length} title="删除 (⌫)"><IconTrash /></button>
         </div>
 
+        <select
+          className="lf-select"
+          value={selectedModel}
+          onChange={(ev) => handleModelChange(ev.target.value)}
+          title="切换 AI 设计 Agent 驱动模型"
+          style={{ fontSize: 11.5, padding: "3px 8px" }}
+        >
+          <option value="auto">Auto 智能路由 (带图 Opus 5 / 无图 Opus 4.8)</option>
+          <option value="claude-opus-5">Claude Opus 5.0 (旗舰大模型)</option>
+          <option value="claude-opus-4-8">Claude Opus 4.8 (精准推演)</option>
+          <option value="gpt-5.6-sol">GPT-5.6 Sol (高阶模型)</option>
+        </select>
+
         <div className="conn" title={connected ? "已连到后端画布" : "后端未连接,仅本地渲染"}>
           <span className={"dot " + (connected ? "on" : "off")} />
           {connected ? "已连接" : "仅本地"}
+        </div>
+        <div className="seg" title="切换 UI 主题">
+          <button className={"seg-btn" + (theme === "light" ? " on" : "")} onClick={() => theme !== "light" && toggleTheme()} style={{ fontSize: 10, padding: "2px 6px" }}>LIGHT</button>
+          <button className={"seg-btn" + (theme === "dark" ? " on" : "")} onClick={() => theme !== "dark" && toggleTheme()} style={{ fontSize: 10, padding: "2px 6px" }}>DARK</button>
         </div>
         <button className="tool-btn primary" onClick={handleExport} title="导出当前页面为静态 HTML">
           <IconExport size={13} /> 导出
@@ -758,6 +810,8 @@ export function App() {
                 <AgentPanel fill
                   onActivity={handleActivity}
                   onApplySuggestion={applyComponentSuggestion}
+                  selectedModel={selectedModel}
+                  onModelChange={handleModelChange}
                 />
               ),
             },

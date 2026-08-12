@@ -166,6 +166,7 @@ def style_of(d: dict) -> Style:
             fontSize=num(ts.get("fontSize", 16), 16),
             fontWeight=ts.get("fontWeight", 400),
             color=ts.get("color", "#111111"),
+            textAlign=_text_align_of(ts.get("textAlign", style.get("textAlign"))),
         )
     return Style(
         fill=_css_color(fill) if fill else None,
@@ -176,6 +177,16 @@ def style_of(d: dict) -> Style:
         shadow=shadow,
         text=text_style,
     )
+
+
+def _text_align_of(v: Any) -> str:
+    """Framer 的对齐词表比模型宽 (justify/start/end),收敛到 left|center|right。"""
+    s = str(v or "").lower()
+    if "center" in s or "middle" in s:
+        return "center"
+    if "right" in s or s == "end":
+        return "right"
+    return "left"
 
 
 def _css_color(v: Any) -> str:
@@ -203,6 +214,12 @@ def convert(d: dict) -> Node:
     type_raw = str(d.get("type", "")).lower()
     node_type = TYPE_MAP.get(type_raw, _infer_type(d))
 
+    layout = layout_of(d)
+    # Frame + 自动布局 → Stack, 与 Figma 侧同一规则 (extract_figma.convert)。
+    # 两个导入器必须对同一语义给出同一类型, 否则双源提取结果会漂移。
+    if node_type == "Frame" and layout.direction != "none":
+        node_type = "Stack"
+
     style = style_of(d)
     if node_type == "Text" and not style.text:
         style = style.model_copy(update={"text": TextStyle(color=style.fill or "#111111")})
@@ -215,7 +232,7 @@ def convert(d: dict) -> Node:
         type=node_type,
         name=d.get("name") or d.get("id") or "Frame",
         frame=rect_of(d),
-        layout=layout_of(d),
+        layout=layout,
         style=style,
         content=content_of(d),
         src=str(src) if src else None,
