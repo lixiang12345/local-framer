@@ -594,6 +594,59 @@ async def _finish_turn_with_gate(
     return True
 
 
+async def _ensure_headless_evidence(store: Store) -> None:
+    """Fill visual evidence when the editor canvas is not connected.
+
+    Production stores carry an agent-state path. Direct in-memory stores used
+    by protocol/unit tests deliberately skip browser startup unless they opt in
+    by setting ``_headless_evidence_enabled``.
+    """
+    coordinator = _active_coordinator.get()
+    if coordinator is None or not coordinator.turn_id or not coordinator.evidence.get("mutated"):
+        return
+    if _canvas_sockets:
+        return
+    if not getattr(store, "_headless_evidence_enabled", bool(getattr(store, "_agent_state_path", None))):
+        return
+    evidence = coordinator.evidence
+    version = store.version
+    layout = evidence.get("layout")
+    screenshots = evidence.get("screenshots") or []
+    if isinstance(layout, dict) and layout.get("version") == version and any(
+        isinstance(item, dict) and item.get("version") == version and item.get("captured")
+        for item in screenshots
+    ):
+        return
+    try:
+        from server.headless_evidence import capture_active_page
+
+        result = await capture_active_page(
+            page_id=store.tree.active_page().id,
+            breakpoint_id=store.tree.activeBreakpoint,
+        )
+    except Exception as exc:
+        result = {"error": "headless-provider-failed", "message": f"headless 视觉证据不可用: {type(exc).__name__}"}
+    if not isinstance(result, dict) or result.get("error"):
+        message = result.get("message") if isinstance(result, dict) else "未知错误"
+        coordinator.evidence["headlessError"] = str(message)[:500]
+        return
+    headless_layout = result.get("layout")
+    if isinstance(headless_layout, dict):
+        headless_layout = {
+            **headless_layout,
+            "version": version,
+            "currentVersion": version,
+            "stale": False,
+            "source": "headless",
+        }
+        store._layout_report = headless_layout
+        coordinator.record_evidence("canvas.getLayout", headless_layout, version=version)
+    screenshot = result.get("screenshot")
+    if isinstance(screenshot, dict):
+        screenshot = {**screenshot, "version": version, "source": "headless"}
+        coordinator.record_evidence("canvas.screenshot", screenshot, version=version)
+
+
 async def _transition_turn(ws: WebSocket, state: str, **data: Any) -> None:
     """Emit a lifecycle transition for the active turn; no-op outside a turn."""
     coordinator = _active_coordinator.get()
