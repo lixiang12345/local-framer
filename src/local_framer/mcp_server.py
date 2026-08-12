@@ -139,7 +139,7 @@ def node_reorder(nodeId: str, action: str | None = None,
     })
 
 
-@_reg("page_list", "列出所有页面 (root 顶层子树)")
+@_reg("page_list", "列出显式页面与当前页面")
 def page_list() -> dict[str, Any]:
     return _command("page.list")
 
@@ -157,6 +157,11 @@ def page_rename(pageId: str, name: str) -> dict[str, Any]:
 @_reg("page_remove", "删除页面 (至少保留一个)")
 def page_remove(pageId: str) -> dict[str, Any]:
     return _command("page.remove", {"pageId": pageId})
+
+
+@_reg("page_set_active", "切换当前页面")
+def page_set_active(pageId: str) -> dict[str, Any]:
+    return _command("page.set_active", {"pageId": pageId})
 
 
 @_reg("history_rollback_turn", "消息级回滚: 撤销本轮 agent 的全部修改")

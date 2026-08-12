@@ -1065,6 +1065,11 @@ def test_component_auto_propose_finds_similar_groups(store):
 # ---------- P3: 多页面路由 ----------
 
 def test_page_create_rename_list_remove(store):
+    initial = call(store, "page.list")
+    assert [page["id"] for page in initial["pages"]] == [store.tree.root.id]
+    assert initial["activePageId"] == store.tree.root.id
+    assert all(page["name"] != "Hero" for page in initial["pages"])
+
     before = store.version
     r = call(store, "page.create", {"name": "关于我们"})
     pid = r["page"]["id"]
@@ -1088,14 +1093,42 @@ def test_page_remove_keeps_at_least_one(store):
     p2 = call(store, "page.create", {"name": "B"})["page"]["id"]
     call(store, "page.remove", {"pageId": p1})
     pages = call(store, "page.list")["pages"]
-    assert [p["id"] for p in pages] == ["root", p2]
+    initial_page_id = store.tree.pages[0].id
+    assert [p["id"] for p in pages] == [initial_page_id, p2]
 
     # 删到只剩一个时禁止删除
     call(store, "page.remove", {"pageId": p2})
     pages = call(store, "page.list")["pages"]
-    assert [p["id"] for p in pages] == ["root"]
+    assert [p["id"] for p in pages] == [initial_page_id]
     with pytest.raises(CommandError, match="至少保留一个页面"):
-        call(store, "page.remove", {"pageId": "root"})
+        call(store, "page.remove", {"pageId": initial_page_id})
+
+
+def test_active_page_scopes_default_insertion_and_audit(store):
+    original_page_id = store.tree.activePageId
+    created = call(store, "page.create", {"name": "About", "pageId": "about"})
+    assert created["activePageId"] == "about"
+    assert store.tree.root.id != original_page_id
+
+    inserted = call(store, "node.create", {
+        "type": "Text",
+        "nodeId": "about-title",
+        "props": {"content": "About"},
+    })
+    assert inserted["nodeId"] == "about-title"
+    assert store.get("about").get("about-title") is not None
+    assert store.get(original_page_id).get("about-title") is None
+
+    switched = call(store, "page.set_active", {"pageId": original_page_id})
+    assert switched["activePageId"] == original_page_id
+    pages = call(store, "page.list")
+    assert pages["activePageId"] == original_page_id
+
+
+def test_page_root_cannot_be_deleted_as_an_ordinary_node(store):
+    page_id = store.tree.activePageId
+    with pytest.raises(CommandError, match="page.remove"):
+        call(store, "node.delete", {"nodeId": page_id})
 
 
 # ---------- P4: MCP server 暴露的工具与协议一致 ----------

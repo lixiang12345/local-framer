@@ -531,8 +531,16 @@ class CMSCollection(BaseModel):
     items: list[CollectionItem] = Field(default_factory=list)
 
 
+class Page(BaseModel):
+    """Project page identity, separate from arbitrary canvas sections."""
+
+    id: str
+    name: str
+    rootNodeId: str
+
+
 class NodeTree(BaseModel):
-    """画布完整状态:一棵根节点树。root 是一个 Frame。"""
+    """画布完整状态:项目节点树 + 显式页面目录。"""
 
     root: Node
     version: int = 0
@@ -540,6 +548,8 @@ class NodeTree(BaseModel):
     activeBreakpoint: str = "desktop"
     designBrief: DesignBrief = Field(default_factory=DesignBrief)
     collections: list[CMSCollection] = Field(default_factory=list)
+    pages: list[Page] = Field(default_factory=list)
+    activePageId: Optional[str] = None
 
     @model_validator(mode="after")
     def _normalize_breakpoint_roles(self) -> NodeTree:
@@ -561,11 +571,39 @@ class NodeTree(BaseModel):
             breakpoint.originalId = breakpoint.originalId or primary.id
         return self
 
+    @model_validator(mode="after")
+    def _normalize_pages(self) -> NodeTree:
+        """Migrate legacy projects without guessing which child sections are pages."""
+        if not self.pages:
+            self.pages = [Page(
+                id=self.root.id,
+                name=self.root.name or "Page",
+                rootNodeId=self.root.id,
+            )]
+        valid_pages = [page for page in self.pages if self.root.get(page.rootNodeId)]
+        if not valid_pages:
+            valid_pages = [Page(
+                id=self.root.id,
+                name=self.root.name or "Page",
+                rootNodeId=self.root.id,
+            )]
+        self.pages = valid_pages
+        if not any(page.id == self.activePageId for page in self.pages):
+            self.activePageId = self.pages[0].id
+        return self
+
     def get(self, node_id: str) -> Optional[Node]:
         return self.root.get(node_id)
 
     def count(self) -> int:
         return self.root.count()
+
+    def active_page(self) -> Node:
+        page = next(
+            (page for page in self.pages if page.id == self.activePageId),
+            self.pages[0],
+        )
+        return self.get(page.rootNodeId) or self.root
 
     def to_dict(self) -> dict[str, Any]:
         return self.model_dump()

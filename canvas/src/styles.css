@@ -524,6 +524,9 @@ body {
   text-transform: uppercase; letter-spacing: 0.06em;
 }
 .agent-head .round { font-family: var(--font-mono); font-size: 10px; color: var(--info); }
+.agent-head-actions { display: flex; align-items: center; gap: 6px; }
+.tool-btn.compact { padding: 4px 7px; font-size: 10.5px; }
+.tool-btn.compact svg { width: 12px; height: 12px; }
 
 .activity-bar {
   display: flex; align-items: center; gap: 7px;
@@ -587,6 +590,9 @@ body {
 .agent-card ol { margin: 6px 0 9px; padding-left: 18px; font-size: 11.5px; color: var(--text-dim); }
 .agent-card ol li { margin-bottom: 2px; }
 .agent-card .actions { display: flex; gap: 6px; margin-top: 9px; }
+.review-card { border-color: rgba(110, 86, 207, 0.45); }
+.review-failures { margin: 7px 0 0; padding-left: 17px; color: var(--danger); font-size: 11px; line-height: 1.45; }
+.review-failures li { margin-bottom: 2px; }
 
 /* 提示词快捷入口 */
 .chip-row { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 12px 8px; }
@@ -742,7 +748,6 @@ body {
   [data-scroll-behavior] { animation: none !important; }
   .activity-bar .pulse, .boot .bar::after { animation: none !important; }
 }
-
 
 
 

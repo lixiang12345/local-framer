@@ -2,7 +2,7 @@
 // 支持: thinking 流、activity 高亮、askUser 暂停问答。
 // 插件: toolbar buttons + detail panel from plugin registry。
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { IconAttach, IconBulb, IconPlan, IconSend, IconTool } from "./Icons";
+import { IconAttach, IconBulb, IconCheck, IconPlan, IconRetry, IconRevert, IconSend, IconStop, IconTool } from "./Icons";
 import { getPlugins } from "./plugins";
 
 // ⑬ 参考图多模态: 把图片降采样为 JPEG dataURL, 控制体积上限
@@ -27,6 +27,32 @@ interface Msg {
 }
 interface AskUser { question: string; options: string[]; }
 interface AgentActivity { text: string; round?: number; phase?: string; }
+
+interface AgentReview {
+  turnId: string;
+  version: number;
+  baselineVersion?: number | null;
+  changedNodeIds?: string[];
+  evidence?: {
+    audit?: { errors?: number; status?: string } | null;
+    layout?: { stale?: boolean; nodeCount?: number } | null;
+    screenshots?: number;
+  };
+  gate?: { passed?: boolean; failures?: string[] };
+}
+
+interface SessionTurn {
+  id: string;
+  state: string;
+  prompt?: string;
+  review?: AgentReview | null;
+}
+
+interface AgentSession {
+  messages?: Array<{ role: "user" | "assistant"; text: string }>;
+  turns?: SessionTurn[];
+  lastReview?: AgentReview | null;
+}
 
 const SUGGESTIONS = [
   "把主色换成深蓝,重排 hero 区域",
@@ -65,6 +91,9 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
   const [busy, setBusy] = useState(false);
   const [askUser, setAskUser] = useState<AskUser | null>(null);
   const [activity, setActivity] = useState<AgentActivity | null>(null);
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [review, setReview] = useState<AgentReview | null>(null);
+  const [retryTurnId, setRetryTurnId] = useState<string | null>(null);
   const [plan, setPlan] = useState<PlanDoc | null>(null);
   const [suggestion, setSuggestion] = useState<ComponentProposal | null>(null);
   const [suggesting, setSuggesting] = useState(false);
@@ -74,6 +103,7 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const thinkingAcc = useRef("");
+  const sessionHydratedRef = useRef(false);
 
   const push = useCallback((m: Msg) => {
     setMsgs((prev) => {
@@ -92,6 +122,8 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
     if (!t || busy) return;
     setMsgs((p) => [...p, { kind: "user", text: t }]);
     setAskUser(null);
+    setReview(null);
+    setRetryTurnId(null);
     setBusy(true);
     setActivity({ text: "正在准备设计上下文…", phase: "prepare" });
     thinkingAcc.current = "";
@@ -112,6 +144,33 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
     }
     setInput("");
   }, [busy]);
+
+  const sendControl = useCallback((payload: Record<string, unknown>) => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) {
+      push({ kind: "error", text: "agent 通道已断开，请刷新后重试" });
+      return false;
+    }
+    wsRef.current.send(JSON.stringify(payload));
+    return true;
+  }, [push]);
+
+  const stopTurn = useCallback(() => {
+    if (!activeTurnId || !sendControl({ type: "turn.cancel", turnId: activeTurnId })) return;
+    setActivity({ text: "正在停止并恢复本轮修改…", phase: "cancel" });
+  }, [activeTurnId, sendControl]);
+
+  const reviewTurn = useCallback((decision: "accept" | "revert") => {
+    if (!review || !sendControl({ type: "turn.review", turnId: review.turnId, decision })) return;
+    setActivity({ text: decision === "accept" ? "正在接受本轮修改…" : "正在恢复本轮开始前的画布…", phase: "review" });
+  }, [review, sendControl]);
+
+  const retryTurn = useCallback(() => {
+    if (!retryTurnId || !sendControl({ type: "turn.retry", turnId: retryTurnId })) return;
+    setBusy(true);
+    setRetryTurnId(null);
+    setReview(null);
+    setActivity({ text: "正在重试上一轮…", phase: "retry" });
+  }, [retryTurnId, sendControl]);
 
   // ---- P2: Plan mode 决策 ----------------
   const decidePlan = useCallback((accept: boolean) => {
@@ -183,7 +242,30 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
     wsRef.current = ws;
     ws.onmessage = (ev) => {
       const d = JSON.parse(ev.data);
-      if (d.event === "agent.text") {
+      if (d.event === "agent.session") {
+        const session = d.session as AgentSession | undefined;
+        if (session && !sessionHydratedRef.current) {
+          const restored: Msg[] = (session.messages || []).map((message) => ({
+            kind: message.role === "user" ? "user" : "agent",
+            text: message.text,
+          }));
+          if (restored.length) setMsgs((previous) => [previous[0], ...restored]);
+          const restoredReview = session.lastReview || null;
+          if (restoredReview) setReview(restoredReview);
+          const pending = (session.turns || []).slice().reverse().find((turn) =>
+            ["review_ready", "failed", "rolled_back", "rejected", "cancelled"].includes(turn.state)
+          );
+          if (pending?.state === "review_ready" && pending.review) setReview(pending.review);
+          if (pending && ["failed", "rolled_back", "rejected", "cancelled"].includes(pending.state)) {
+            setRetryTurnId(pending.id);
+          }
+          sessionHydratedRef.current = true;
+        }
+      } else if (d.event === "turn.state") {
+        setActiveTurnId(typeof d.turnId === "string" ? d.turnId : null);
+        if (["preparing", "executing", "awaiting_plan"].includes(d.state)) setBusy(true);
+        if (d.state === "review_ready" && d.review) setReview(d.review as AgentReview);
+      } else if (d.event === "agent.text") {
         // End thinking block when text starts flowing
         if (thinkingAcc.current) { thinkingAcc.current = ""; }
         push({ kind: "agent", text: d.text });
@@ -215,6 +297,8 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
         onActivity([], false);
         setActivity(null);
         setBusy(false);
+        setActiveTurnId(null);
+        if (d.review) setReview(d.review as AgentReview);
         // DA-004: 门禁没通过的回合改动仍在画布上,必须让人看见待复核项,
         // 否则服务端拦下的问题会被静默吞掉。
         if (d.reviewRequired) {
@@ -240,13 +324,39 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
         setActivity(null);
         push({ kind: "error", text: d.text });
         setBusy(false);
+        setActiveTurnId(null);
+        if (typeof d.turnId === "string") setRetryTurnId(d.turnId);
+      } else if (d.event === "turn.cancelled") {
+        onActivity([], false);
+        setBusy(false);
+        setActiveTurnId(null);
+        setRetryTurnId(typeof d.turnId === "string" ? d.turnId : null);
+        setActivity(null);
+        push({ kind: "error", text: "本轮已停止,画布已恢复到生成前状态。" });
+      } else if (d.event === "turn.reviewed") {
+        setActivity(null);
+        setBusy(false);
+        if (d.decision === "revert") {
+          setReview(null);
+          push({ kind: "agent", text: "本轮修改已回退,画布恢复到回合开始前。" });
+        } else {
+          setReview((current) => current ? { ...current } : null);
+          push({ kind: "agent", text: "本轮修改已接受。" });
+        }
+      } else if (d.event === "turn.retrying") {
+        setBusy(true);
+        setActiveTurnId(null);
+        setActivity({ text: "正在重试上一轮…", phase: "retry" });
+      } else if (d.event === "agent.controlError") {
+        setActivity(null);
+        push({ kind: "error", text: d.text || "操作未完成" });
       }
       // Forward all agent events to plugins
       for (const plugin of getPlugins()) {
         try { plugin.onAgentEvent?.(d as any); } catch { /* plugin shouldn't break the panel */ }
       }
     };
-    ws.onclose = () => { if (!busy) setBusy(false); };
+    ws.onclose = () => { setBusy(false); setActiveTurnId(null); };
     return () => ws.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -323,6 +433,29 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
         </div>
       )}
 
+      {review && (
+        <div className="agent-card review-card">
+          <div className="head"><IconCheck /> 本轮修改待审阅</div>
+          <div className="sub">
+            v{review.version} · {review.changedNodeIds?.length || 0} 个节点 ·
+            {review.gate?.passed ? " 视觉证据通过" : " 需要人工复核"}
+          </div>
+          {review.gate?.failures?.length ? (
+            <ul className="review-failures">
+              {review.gate.failures.slice(0, 4).map((failure) => <li key={failure}>{failure}</li>)}
+            </ul>
+          ) : null}
+          <div className="actions">
+            <button className="tool-btn primary" onClick={() => reviewTurn("accept")}>
+              <IconCheck /> 接受修改
+            </button>
+            <button className="tool-btn danger" onClick={() => reviewTurn("revert")}>
+              <IconRevert /> 回退本轮
+            </button>
+          </div>
+        </div>
+      )}
+
       <div style={fill ? { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" } : { height: 200, display: "flex", flexDirection: "column" }}>
         <div className="agent-head">
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -337,7 +470,19 @@ export function AgentPanel({ onActivity, fill, onApplySuggestion }: {
               </span>
             ))}
           </div>
-          {busy && <span className="round">{activity?.round ? `第 ${activity.round} 轮` : "准备中"}</span>}
+          <div className="agent-head-actions">
+            {busy && <span className="round">{activity?.round ? `第 ${activity.round} 轮` : "准备中"}</span>}
+            {busy && activeTurnId && (
+              <button className="tool-btn danger compact" onClick={stopTurn} title="停止当前回合">
+                <IconStop /> 停止
+              </button>
+            )}
+            {!busy && retryTurnId && (
+              <button className="tool-btn compact" onClick={retryTurn} title="重试上一回合">
+                <IconRetry /> 重试
+              </button>
+            )}
+          </div>
         </div>
         <div ref={scrollRef} className="chat-scroll">
           {visibleMsgs.map((m, i) => (

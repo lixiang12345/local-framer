@@ -1331,6 +1331,30 @@
       "title": "Padding",
       "type": "object"
     },
+    "Page": {
+      "description": "Project page identity, separate from arbitrary canvas sections.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "rootNodeId": {
+          "title": "Rootnodeid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rootNodeId"
+      ],
+      "title": "Page",
+      "type": "object"
+    },
     "Rect": {
       "description": "节点在画布坐标系的包围盒。",
       "properties": {
@@ -1914,7 +1938,7 @@
       "type": "object"
     }
   },
-  "description": "画布完整状态:一棵根节点树。root 是一个 Frame。",
+  "description": "画布完整状态:项目节点树 + 显式页面目录。",
   "properties": {
     "root": {
       "$ref": "#/$defs/Node"
@@ -1945,6 +1969,25 @@
       },
       "title": "Collections",
       "type": "array"
+    },
+    "pages": {
+      "items": {
+        "$ref": "#/$defs/Page"
+      },
+      "title": "Pages",
+      "type": "array"
+    },
+    "activePageId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Activepageid"
     }
   },
   "required": [

@@ -167,7 +167,10 @@ class AgentStateRepository:
                 turn["review"] = review
                 self.session["lastReview"] = review
         self.record_event(turn_id, "turn.state", {"state": state, **(data or {})}, persist=False)
-        if state in {"review_ready", "accepted", "rejected", "rolled_back", "failed", "recoverable_error"}:
+        if state in {
+            "review_ready", "accepted", "rejected", "rolled_back", "failed",
+            "recoverable_error", "cancelled",
+        }:
             self.session["activeTurnId"] = None
         self._touch()
 
@@ -263,6 +266,37 @@ class AgentStateRepository:
         self._touch()
         return copy.deepcopy(turn)
 
+    def get_turn(self, turn_id: str) -> dict[str, Any] | None:
+        turn = self._turn(turn_id)
+        return copy.deepcopy(turn) if turn is not None else None
+
+    def retry_prompt(self, turn_id: str) -> str | None:
+        turn = self._turn(turn_id)
+        if turn is None or turn.get("state") not in {
+            "failed", "rolled_back", "rejected", "recoverable_error", "cancelled",
+        }:
+            return None
+        prompt = turn.get("prompt")
+        return prompt if isinstance(prompt, str) and prompt.strip() else None
+
+    def mark_cancelled(self, turn_id: str, version: int | None) -> dict[str, Any] | None:
+        turn = self._turn(turn_id)
+        if turn is None:
+            return None
+        turn["state"] = "cancelled"
+        turn["error"] = "用户停止了本轮生成；本轮修改已回滚。"
+        turn["rollbackVersion"] = version
+        turn["updatedAt"] = _now_ms()
+        self.session["activeTurnId"] = None
+        self.record_event(
+            turn_id,
+            "turn.cancelled",
+            {"version": version},
+            persist=False,
+        )
+        self._touch()
+        return copy.deepcopy(turn)
+
     def mark_reverted(self, turn_id: str, version: int) -> dict[str, Any] | None:
         turn = self._turn(turn_id)
         if turn is None or turn.get("state") not in {"review_ready", "accepted"}:
@@ -338,7 +372,7 @@ class AgentStateRepository:
             return
         turn = self._turn(active_turn_id)
         if turn is not None and turn.get("state") not in {
-            "review_ready", "accepted", "rejected", "rolled_back", "failed",
+            "review_ready", "accepted", "rejected", "rolled_back", "failed", "cancelled",
         }:
             turn["state"] = "recoverable_error"
             turn["error"] = "服务进程在回合完成前中断；画布状态保持为当前持久化版本。"

@@ -253,6 +253,12 @@ export interface CMSCollection {
   items: CollectionItem[];
 }
 
+export interface PageInfo {
+  id: string;
+  name: string;
+  rootNodeId: string;
+}
+
 export interface LFNode {
   id: string;
   type: NodeType;
@@ -320,6 +326,8 @@ export interface TreeSnapshot {
   activeBreakpoint: string;
   designBrief?: Record<string, unknown>;
   collections?: CMSCollection[];
+  pages?: PageInfo[];
+  activePageId?: string;
 }
 
 export interface TreeDeltaUpsert {

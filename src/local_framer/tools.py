@@ -348,6 +348,11 @@ PARAM_SCHEMAS: dict[str, dict] = {
         "properties": {"pageId": {"type": "string"}},
         "required": ["pageId"], "additionalProperties": False,
     },
+    "page.set_active": {
+        "type": "object",
+        "properties": {"pageId": {"type": "string"}},
+        "required": ["pageId"], "additionalProperties": False,
+    },
     "design.animate": {
         "type": "object",
         "properties": {
@@ -493,10 +498,11 @@ _DESCRIPTIONS = {
     "variant.list": "列出节点的变体与当前选中",
     "variant.set": "切换节点变体",
     "variant.define": "声明新变体 (含属性覆盖)",
-    "page.list": "列出所有页面 (root 顶层子树, 用于多页面路由)",
+    "page.list": "列出显式页面与 activePageId",
     "page.create": "新建页面 (空顶层 Frame)",
     "page.rename": "重命名页面",
     "page.remove": "删除页面 (至少保留一个)",
+    "page.set_active": "切换当前页面,后续默认插入、审计与截图只作用于该页",
     "design.animate": "给节点添加入场动画",
     "design.interaction": "给节点添加 hover/tap 交互效果 (scale/shift/opacity/glow)",
     "breakpoint.list": "列出响应式断点",

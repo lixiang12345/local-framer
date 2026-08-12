@@ -1,7 +1,7 @@
 // App 外壳:协议连接、树状态、选择、拖拽提交、撤销重做、布局面板。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ProtocolClient } from "./protocol";
-import type { CMSCollection, LFNode, ServerEvent, Breakpoint, AnimType, TreeDelta, TreeSnapshot } from "./types";
+import type { CMSCollection, LFNode, ServerEvent, Breakpoint, AnimType, PageInfo, TreeDelta, TreeSnapshot } from "./types";
 import { findNode, countNodes } from "./nodes";
 import { captureNodeToDataUrl } from "./capture";
 import { Viewport } from "./Viewport";
@@ -44,6 +44,8 @@ export function App() {
   // M5: 断点 / 右侧面板 Tab
   const [breakpoints, setBreakpoints] = useState<Breakpoint[]>([]);
   const [collections, setCollections] = useState<CMSCollection[]>([]);
+  const [pages, setPages] = useState<PageInfo[]>([]);
+  const [activePageId, setActivePageId] = useState<string | null>(null);
   const [activeBp, setActiveBp] = useState("desktop");
   const [activeTab, setActiveTab] = useState("chat");
   const [activityNodeIds, setActivityNodeIds] = useState<string[]>([]);
@@ -91,6 +93,12 @@ export function App() {
     setVersion(snapshot.version);
     setBreakpoints(snapshot.breakpoints || []);
     setCollections(snapshot.collections || []);
+    setPages(snapshot.pages || [{
+      id: snapshot.root.id,
+      name: snapshot.root.name || "Page",
+      rootNodeId: snapshot.root.id,
+    }]);
+    setActivePageId(snapshot.activePageId || snapshot.root.id);
     setActiveBp(snapshot.activeBreakpoint || "desktop");
     setError(null);
     setLoading(false);
@@ -135,6 +143,8 @@ export function App() {
         activeBreakpoint: (ev.activeBreakpoint as string) || "desktop",
         designBrief: ev.designBrief as Record<string, unknown> | undefined,
         collections: (ev.collections as CMSCollection[]) || [],
+        pages: (ev.pages as PageInfo[]) || [],
+        activePageId: (ev.activePageId as string) || undefined,
       });
       for (const plugin of getPlugins()) {
         try { plugin.onCanvasEvent?.({ event: "tree.snapshot", version: ev.version, root: ev.root }); } catch {}
@@ -589,29 +599,42 @@ export function App() {
   }, []);
 
   // ---- P3: 多页面路由 + 静态导出 ----
-  const [viewRootId, setViewRootId] = useState("root");
-  const pages = useMemo(() => renderedTree?.children ?? [], [renderedTree]);
-  const viewRoot = useMemo(
-    () => pages.find((c) => c.id === viewRootId) ?? null,
-    [pages, viewRootId],
+  const activePage = useMemo(
+    () => pages.find((page) => page.id === activePageId) ?? pages[0] ?? null,
+    [activePageId, pages],
   );
+  const viewRoot = useMemo(
+    () => renderedTree && activePage
+      ? findNode(renderedTree, activePage.rootNodeId) ?? null
+      : renderedTree,
+    [activePage, renderedTree],
+  );
+
+  const handlePageSwitch = useCallback(async (pageId: string) => {
+    const client = clientRef.current;
+    if (!client || pageId === activePageId) return;
+    await client.command("page.set_active", { pageId });
+    setActivePageId(pageId);
+    setSelectedId(null);
+    setSelectedIds([]);
+    await refreshTree();
+  }, [activePageId, refreshTree]);
 
   const handlePageCreate = useCallback(async () => {
     const client = clientRef.current;
     if (!client) return;
-    const n = (renderedTree?.children?.length ?? 0) + 1;
+    const n = pages.length + 1;
     const res = await client.command("page.create", { name: `页面 ${n}` }) as { page?: { id?: string } };
-    if (res.page?.id) setViewRootId(res.page.id);
+    if (res.page?.id) setActivePageId(res.page.id);
     refreshTree().catch(() => undefined);
-  }, [refreshTree, renderedTree]);
+  }, [pages.length, refreshTree]);
 
   const handlePageRemove = useCallback(async () => {
     const client = clientRef.current;
-    if (!client || !viewRoot || viewRoot.id === "root") return;
-    await client.command("page.remove", { pageId: viewRoot.id });
-    setViewRootId("root");
+    if (!client || !activePage || pages.length <= 1) return;
+    await client.command("page.remove", { pageId: activePage.id });
     refreshTree().catch(() => undefined);
-  }, [clientRef, refreshTree, viewRoot]);
+  }, [activePage, pages.length, refreshTree]);
 
   const handleExport = useCallback(() => {
     const host = screenshotHostRef.current;
@@ -621,12 +644,12 @@ export function App() {
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         import("./exportHtml").then(({ exportPageHtml }) => {
-          exportPageHtml(host, viewRoot?.name ?? (renderedTree?.name || "page"), viewRoot ?? renderedTree ?? null);
+          exportPageHtml(host, activePage?.name ?? (renderedTree?.name || "page"), viewRoot ?? renderedTree ?? null);
           setExportOverlays(false);
         });
       });
     });
-  }, [renderedTree, viewRoot]);
+  }, [activePage, renderedTree, viewRoot]);
 
   return (
     <div className="app">
@@ -657,14 +680,14 @@ export function App() {
         {/* 页面路由 */}
         {pages.length > 0 && (
           <div className="tb-group">
-            <select className="lf-select" value={viewRootId}
-              onChange={(ev) => setViewRootId(ev.target.value)} title="当前页面">
+            <select className="lf-select" value={activePage?.id ?? ""}
+              onChange={(ev) => void handlePageSwitch(ev.target.value)} title="当前页面">
               {pages.map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
             </select>
             <button className="icon-btn" onClick={handlePageCreate} disabled={!connected}
               title="新建页面"><IconPlus /></button>
             <button className="icon-btn danger" onClick={handlePageRemove}
-              disabled={!connected || !viewRoot || viewRoot.id === "root"}
+              disabled={!connected || pages.length <= 1}
               title="删除当前页面"><IconTrash /></button>
           </div>
         )}
@@ -691,7 +714,7 @@ export function App() {
       </div>
 
       <div className="main">
-        {tree && <Layers root={tree} selectedId={selectedId} onSelect={(id) => selectId(id)} />}
+        {viewRoot && <Layers root={viewRoot} selectedId={selectedId} onSelect={(id) => selectId(id)} />}
 
         {/* 中央画布 — 占满剩余高度 */}
         <div ref={screenshotHostRef} style={{ flex: 1, display: "flex", minWidth: 0 }}>

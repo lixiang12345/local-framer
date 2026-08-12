@@ -133,7 +133,7 @@ async def _capture_screenshot(store: Store, params: dict) -> dict:
             "error": "no-canvas",
             "message": "没有已连接的画布浏览器,无法截图。请基于 canvas.getLayout 的几何报告继续。",
         }
-    node_id = params.get("nodeId")
+    node_id = params.get("nodeId") or store.tree.active_page().id
     if node_id is not None and not isinstance(node_id, str):
         raise CommandError(-32602, "nodeId 必须是字符串")
     try:
@@ -228,6 +228,9 @@ class _AgentTurnBudget:
 
 _agent_turn_budget: ContextVar[_AgentTurnBudget | None] = ContextVar(
     "agent_turn_budget", default=None
+)
+_agent_reply_queue: ContextVar[asyncio.Queue[dict[str, Any]] | None] = ContextVar(
+    "agent_reply_queue", default=None
 )
 
 
@@ -606,7 +609,7 @@ _AGENT_MUTATING_METHODS = {
     "node.create", "node.update", "node.delete", "node.clone", "node.reorder",
     "component.insert", "component.create", "variant.set", "variant.define",
     "design.animate", "design.interaction", "design.applyTokens", "design.brief.set",
-    "page.create", "page.rename", "page.remove", "breakpoint.set",
+    "page.create", "page.rename", "page.remove", "page.set_active", "breakpoint.set",
     "breakpoint.override.set", "breakpoint.grid.set", "breakpoint.grid.clear",
     "breakpoint.create", "icon.insert", "assets.insertImage", "selection.set",
     "cms.collection.upsert", "cms.item.upsert", "history.undo", "history.redo",
@@ -616,6 +619,7 @@ _AGENT_MUTATING_METHODS = {
 _PLAN_FREE_AGENT_METHODS = {
     "selection.set", "breakpoint.set", "history.undo", "history.redo",
     "history.rollback_turn", "design.brief.set", "cms.item.upsert", "variant.set",
+    "page.set_active",
 }
 
 _COSMETIC_UPDATE_PREFIXES = (
@@ -957,6 +961,22 @@ async def _send_agent_event(ws: WebSocket, event: str, **data: Any) -> None:
         raise AgentClientDisconnected("agent browser disconnected") from exc
 
 
+async def _receive_agent_message(ws: WebSocket) -> dict[str, Any]:
+    queue = _agent_reply_queue.get()
+    while True:
+        if queue is not None:
+            reply = await queue.get()
+        else:
+            try:
+                reply = json.loads(await ws.receive_text())
+            except (WebSocketDisconnect, RuntimeError) as exc:
+                raise AgentClientDisconnected("agent browser disconnected") from exc
+            except (json.JSONDecodeError, TypeError):
+                continue
+        if isinstance(reply, dict):
+            return reply
+
+
 async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
     """Plan mode: 广播方案并等待当前 Agent 通道的用户决定。
 
@@ -977,14 +997,7 @@ async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
         budget.pause()
     try:
         while True:
-            try:
-                raw = await ws.receive_text()
-            except (WebSocketDisconnect, RuntimeError) as exc:
-                raise AgentClientDisconnected("agent browser disconnected") from exc
-            try:
-                reply = json.loads(raw)
-            except (json.JSONDecodeError, TypeError):
-                continue
+            reply = await _receive_agent_message(ws)
             if not isinstance(reply, dict) or reply.get("type") != "plan":
                 continue
             decision = reply.get("decision")
@@ -1052,14 +1065,7 @@ async def _receive_agent_answer(ws: WebSocket) -> str:
         budget.pause()
     try:
         while True:
-            try:
-                raw = await ws.receive_text()
-            except (WebSocketDisconnect, RuntimeError) as exc:
-                raise AgentClientDisconnected("agent browser disconnected") from exc
-            try:
-                reply = json.loads(raw)
-            except (json.JSONDecodeError, TypeError):
-                continue
+            reply = await _receive_agent_message(ws)
             if isinstance(reply, dict) and reply.get("type") == "answer":
                 answer = str(reply.get("text", ""))
                 coordinator = _active_coordinator.get()
@@ -1088,6 +1094,8 @@ def _snapshot_event(store: Store) -> dict[str, Any]:
         "activeBreakpoint": store.tree.activeBreakpoint,
         "designBrief": store.tree.designBrief.model_dump(),
         "collections": [collection.model_dump() for collection in store.tree.collections],
+        "pages": [page.model_dump() for page in store.tree.pages],
+        "activePageId": store.tree.activePageId,
     }
 
 
@@ -1339,6 +1347,83 @@ async def ws_agent(ws: WebSocket):
     await ws.accept()
     store = get_store()
     coordinator = _turn_coordinator(store)
+    replies: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    reply_token = _agent_reply_queue.set(replies)
+    turn_task: asyncio.Task | None = None
+
+    async def start_turn(prompt: str, images: list[str] | None = None) -> bool:
+        nonlocal turn_task
+        if turn_task is not None and not turn_task.done():
+            await _send_agent_event(
+                ws,
+                "agent.busy",
+                turnId=coordinator.turn_id,
+                state=coordinator.state,
+                text="另一个生成回合正在进行中。请等待其完成,或先停止当前回合。",
+            )
+            return False
+        turn_task = asyncio.create_task(
+            run_agent_turn(store, ws, prompt, images=images or [])
+        )
+        return True
+
+    async def cancel_active_turn(requested_turn_id: Any) -> None:
+        nonlocal turn_task
+        if (
+            turn_task is None
+            or turn_task.done()
+            or coordinator.turn_id is None
+            or requested_turn_id not in {None, coordinator.turn_id}
+        ):
+            await _send_agent_event(
+                ws,
+                "agent.controlError",
+                action="cancel",
+                text="没有可停止的活动回合。",
+            )
+            return
+        turn_task.cancel()
+        try:
+            await turn_task
+        except asyncio.CancelledError:
+            pass
+        turn_task = None
+
+    async def review_turn(message: dict[str, Any]) -> None:
+        turn_id = message.get("turnId")
+        decision = message.get("decision")
+        if not isinstance(turn_id, str):
+            await _send_agent_event(ws, "agent.controlError", action="review", text="缺少 turnId。")
+            return
+        if decision == "accept":
+            turn = coordinator.repository.accept_review(turn_id)
+            if turn is None:
+                await _send_agent_event(ws, "agent.controlError", action="review", text="该回合不可接受。")
+                return
+            await _send_agent_event(
+                ws, "turn.reviewed", turnId=turn_id, decision="accept", state="accepted",
+                version=turn.get("version"),
+            )
+            return
+        if decision != "revert":
+            await _send_agent_event(ws, "agent.controlError", action="review", text="未知审阅动作。")
+            return
+        baseline = coordinator.repository.load_baseline(turn_id)
+        if baseline is None:
+            await _send_agent_event(ws, "agent.controlError", action="rollback", text="该回合没有可用基线。")
+            return
+        turn = coordinator.repository.get_turn(turn_id)
+        if turn is None or turn.get("state") not in {"review_ready", "accepted"}:
+            await _send_agent_event(ws, "agent.controlError", action="rollback", text="该回合不可回退。")
+            return
+        version = store.restore_snapshot(baseline)
+        coordinator.repository.mark_reverted(turn_id, version)
+        await _broadcast_snapshot_await(store)
+        await _send_agent_event(
+            ws, "turn.reviewed", turnId=turn_id, decision="revert", state="rolled_back",
+            version=version,
+        )
+
     try:
         await _send_agent_event(
             ws,
@@ -1350,17 +1435,50 @@ async def ws_agent(ws: WebSocket):
             } if coordinator.busy else None,
         )
         while True:
-            msg = json.loads(await ws.receive_text())
-            if msg.get("type") != "prompt":
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
                 continue
-            await run_agent_turn(
-                store,
-                ws,
-                msg.get("text", ""),
-                images=_sanitize_ref_images(msg.get("images")),
-            )
+            if not isinstance(msg, dict):
+                continue
+            message_type = msg.get("type")
+            if message_type in {"plan", "answer"}:
+                await replies.put(msg)
+            elif message_type == "prompt":
+                await start_turn(
+                    str(msg.get("text") or ""),
+                    _sanitize_ref_images(msg.get("images")),
+                )
+            elif message_type == "turn.cancel":
+                await cancel_active_turn(msg.get("turnId"))
+            elif message_type in {"turn.review", "turn.rollback"}:
+                if message_type == "turn.rollback":
+                    msg = {**msg, "decision": "revert"}
+                await review_turn(msg)
+            elif message_type == "turn.retry":
+                turn_id = msg.get("turnId")
+                prompt = (
+                    coordinator.repository.retry_prompt(turn_id)
+                    if isinstance(turn_id, str)
+                    else None
+                )
+                if prompt is None:
+                    await _send_agent_event(
+                        ws, "agent.controlError", action="retry", text="该回合不可重试。"
+                    )
+                elif await start_turn(prompt):
+                    await _send_agent_event(ws, "turn.retrying", sourceTurnId=turn_id)
     except (WebSocketDisconnect, RuntimeError, AgentClientDisconnected):
         pass
+    finally:
+        if turn_task is not None and not turn_task.done():
+            turn_task.cancel()
+            try:
+                await turn_task
+            except (asyncio.CancelledError, AgentClientDisconnected):
+                pass
+        _agent_reply_queue.reset(reply_token)
 
 
 _MAX_REF_IMAGES = 4
@@ -1449,8 +1567,8 @@ def _node_detail_bounded(node: dict, depth: int, budget: dict) -> dict:
 
 def _canvas_context(store: Store) -> dict[str, Any]:
     """注入: 裁剪过的根 outline + focus 子树 (选择 + 最近变更) + 风格统计。"""
-    snapshot = store.snapshot()
-    root = snapshot.get("root") or {}
+    active_page = store.tree.active_page()
+    root = active_page.model_dump()
     node_by_id: dict[str, dict] = {}
     _index_nodes(root, node_by_id)
 
@@ -1467,7 +1585,12 @@ def _canvas_context(store: Store) -> dict[str, Any]:
     from src.local_framer.quality import summarize_styles
     return {
         "version": store.version,
-        "nodeCount": store.tree.count(),
+        "nodeCount": active_page.count(),
+        "activePage": next(
+            page.model_dump() for page in store.tree.pages
+            if page.id == store.tree.activePageId
+        ),
+        "pages": [page.model_dump() for page in store.tree.pages],
         "activeBreakpoint": store.tree.activeBreakpoint,
         "breakpoints": [
             {
@@ -1486,7 +1609,7 @@ def _canvas_context(store: Store) -> dict[str, Any]:
             }
             for nid in focus_ids
         ],
-        "styleSummary": summarize_styles(store.tree),
+        "styleSummary": summarize_styles(NodeTree(root=active_page.model_copy(deep=True))),
     }
 
 
@@ -1850,6 +1973,26 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             turn_ok = True
         else:
             await _transition_turn(ws, "failed", version=store.version)
+    except asyncio.CancelledError:
+        try:
+            rolled_back = await asyncio.shield(recover_failed_turn())
+        except Exception:
+            rolled_back = None
+        coordinator.state = "cancelled"
+        if coordinator.journal is not None:
+            coordinator.journal["state"] = "cancelled"
+        coordinator.repository.mark_cancelled(turn_id, rolled_back)
+        try:
+            await asyncio.shield(_send_agent_event(
+                ws,
+                "turn.cancelled",
+                turnId=turn_id,
+                state="cancelled",
+                version=store.version,
+                rolledBack=rolled_back is not None,
+            ))
+        except Exception:
+            pass
     except AgentClientDisconnected:
         version = await recover_failed_turn()
         coordinator.repository.transition(

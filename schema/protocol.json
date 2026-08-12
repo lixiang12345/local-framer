@@ -961,7 +961,7 @@
     },
     {
       "name": "page.list",
-      "description": "列出所有页面 (root 顶层子树, 用于多页面路由)",
+      "description": "列出显式页面与 activePageId",
       "params": {
         "type": "object",
         "properties": {},
@@ -1000,6 +1000,22 @@
         "required": [
           "pageId",
           "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "page.set_active",
+      "description": "切换当前页面,后续默认插入、审计与截图只作用于该页",
+      "params": {
+        "type": "object",
+        "properties": {
+          "pageId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pageId"
         ],
         "additionalProperties": false
       }

@@ -28,6 +28,7 @@ from .models import (
     Layout,
     Node,
     NodeTree,
+    Page,
     Padding,
     Rect,
     Style,
@@ -257,8 +258,15 @@ def _get_layout(store: Store, params: dict) -> dict:
 
 
 def _effective_tree(store: Store) -> NodeTree:
-    """Return a detached view of the active responsive breakpoint."""
+    """Return a detached view containing only the active page and breakpoint."""
     tree = copy.deepcopy(store.tree)
+    active_page = tree.active_page().model_copy(deep=True)
+    tree.root = active_page
+    tree.pages = [Page(
+        id=tree.activePageId or active_page.id,
+        name=active_page.name,
+        rootNodeId=active_page.id,
+    )]
     breakpoint = next((bp for bp in tree.breakpoints if bp.id == tree.activeBreakpoint), None)
     if not breakpoint:
         return tree
@@ -486,7 +494,7 @@ def _apply_ops(store: Store, params: dict) -> dict:
 
 @_register("node.create")
 def _create(store: Store, params: dict) -> dict:
-    parent = store.get(params.get("parentId") or store.tree.root.id)
+    parent = store.get(params.get("parentId") or store.tree.active_page().id)
     if not parent:
         raise CommandError(-32602, f"父节点不存在: {params.get('parentId')}")
     props = dict(params.get("props") or {})
@@ -594,6 +602,8 @@ def _update(store: Store, params: dict) -> dict:
 def _delete(store: Store, params: dict) -> dict:
     node_id = params["nodeId"]
     root = store.tree.root
+    if any(page.rootNodeId == node_id for page in store.tree.pages):
+        raise CommandError(-32602, "页面根节点请使用 page.remove 删除")
     if node_id == root.id:
         raise CommandError(-32602, "不能删除根节点")
 
@@ -614,22 +624,23 @@ def _remove_recursive(node: Node, node_id: str) -> bool:
 
 @_register("page.list")
 def _page_list(store: Store, params: dict) -> dict:
-    """多页面路由: 列出所有页面 (root 顶层子树)。"""
-    pages = [
-        {"id": child.id, "name": child.name, "type": child.type}
-        for child in store.tree.root.children
-    ]
-    return {"pages": pages}
+    """List explicit project pages; ordinary sections never appear here."""
+    return {
+        "pages": [page.model_dump() for page in store.tree.pages],
+        "activePageId": store.tree.activePageId,
+    }
 
 
 @_register("page.create")
 def _page_create(store: Store, params: dict) -> dict:
-    """新建页面: 在 root 下追加一个空的顶层 Frame。"""
-    name = str(params.get("name") or "").strip() or f"Page {len(store.tree.root.children) + 1}"
+    """Create an explicit page, wrapping a legacy single-page root when needed."""
+    name = str(params.get("name") or "").strip() or f"Page {len(store.tree.pages) + 1}"
     page_id = params.get("pageId") or _new_id("page")
+    if store.get(page_id):
+        raise CommandError(-32602, f"页面 id 已存在: {page_id}")
 
     def mutate(tree: NodeTree):
-        tree.root.children.append(Node(
+        page_node = Node(
             id=page_id,
             name=name,
             type="Frame",
@@ -637,10 +648,30 @@ def _page_create(store: Store, params: dict) -> dict:
             layout=Layout(direction="vertical", gap=0, padding=Padding(top=0, right=0, bottom=0, left=0)),
             style=Style(fills=[], text=TextStyle()),
             children=[],
-        ))
+        )
+        if len(tree.pages) == 1 and tree.pages[0].rootNodeId == tree.root.id:
+            previous_root = tree.root
+            tree.root = Node(
+                id=_new_id("project"),
+                name="Project",
+                type="Frame",
+                frame=Rect(width=1440, height=900),
+                layout=Layout(direction="none"),
+                style=Style(fills=[], text=TextStyle()),
+                children=[previous_root, page_node],
+            )
+        else:
+            tree.root.children.append(page_node)
+        tree.pages.append(Page(id=page_id, name=name, rootNodeId=page_id))
+        tree.activePageId = page_id
 
     store.apply(mutate)
-    return {"page": {"id": page_id, "name": name}, "version": store.version}
+    store._selection = []
+    return {
+        "page": {"id": page_id, "name": name, "rootNodeId": page_id},
+        "activePageId": page_id,
+        "version": store.version,
+    }
 
 
 @_register("page.rename")
@@ -650,12 +681,15 @@ def _page_rename(store: Store, params: dict) -> dict:
     name = str(params.get("name") or "").strip()
     if not name:
         raise CommandError(-32602, "name 不能为空")
-    child = next((c for c in store.tree.root.children if c.id == page_id), None)
-    if not child:
+    page = next((page for page in store.tree.pages if page.id == page_id), None)
+    if not page:
         raise CommandError(-32602, f"页面不存在: {page_id}")
 
     def mutate(tree: NodeTree):
-        target = next((c for c in tree.root.children if c.id == page_id), None)
+        target_page = next((item for item in tree.pages if item.id == page_id), None)
+        target = tree.get(target_page.rootNodeId) if target_page else None
+        if target_page:
+            target_page.name = name
         if target:
             target.name = name
 
@@ -667,16 +701,38 @@ def _page_rename(store: Store, params: dict) -> dict:
 def _page_remove(store: Store, params: dict) -> dict:
     """删除页面 (至少保留一个页面)。"""
     page_id = params["pageId"]
-    if len(store.tree.root.children) <= 1:
+    if len(store.tree.pages) <= 1:
         raise CommandError(-32602, "至少保留一个页面")
-    if not any(c.id == page_id for c in store.tree.root.children):
+    page = next((page for page in store.tree.pages if page.id == page_id), None)
+    if page is None:
         raise CommandError(-32602, f"页面不存在: {page_id}")
 
     def mutate(tree: NodeTree):
-        tree.root.children = [c for c in tree.root.children if c.id != page_id]
+        target = next(item for item in tree.pages if item.id == page_id)
+        _remove_recursive(tree.root, target.rootNodeId)
+        tree.pages = [item for item in tree.pages if item.id != page_id]
+        if tree.activePageId == page_id:
+            tree.activePageId = tree.pages[0].id
 
     store.apply(mutate)
-    return {"version": store.version}
+    store._selection = []
+    return {"activePageId": store.tree.activePageId, "version": store.version}
+
+
+@_register("page.set_active")
+def _page_set_active(store: Store, params: dict) -> dict:
+    page_id = params["pageId"]
+    if not any(page.id == page_id for page in store.tree.pages):
+        raise CommandError(-32602, f"页面不存在: {page_id}")
+    if store.tree.activePageId == page_id:
+        return {"activePageId": page_id, "version": store.version}
+
+    def mutate(tree: NodeTree):
+        tree.activePageId = page_id
+
+    store.apply(mutate)
+    store._selection = []
+    return {"activePageId": page_id, "version": store.version}
 
 
 @_register("node.reorder")
@@ -804,7 +860,7 @@ def _redo(store: Store, params: dict) -> dict:
 
 @_register("assets.insertImage")
 def _insert_image(store: Store, params: dict) -> dict:
-    parent = store.get(params.get("parentId") or store.tree.root.id)
+    parent = store.get(params.get("parentId") or store.tree.active_page().id)
     if not parent:
         raise CommandError(-32602, "父节点不存在")
     data_url = params.get("dataUrl")
@@ -952,7 +1008,7 @@ def _insert_component(store: Store, params: dict) -> dict:
     comp = COMPONENTS.get(params["componentId"])
     if not comp:
         raise CommandError(-32602, f"组件不存在: {params['componentId']}")
-    parent = store.get(params.get("parentId") or store.tree.root.id)
+    parent = store.get(params.get("parentId") or store.tree.active_page().id)
     if not parent:
         raise CommandError(-32602, "父节点不存在")
     node_id = params.get("nodeId") or _new_id(params["componentId"])
@@ -1398,7 +1454,7 @@ def _insert_icon(store: Store, params: dict) -> dict:
     if not svg_str:
         raise CommandError(-32602, f"图标不存在: {icon_name}. 用 icon.list 查看可用图标。")
 
-    parent = store.get(params.get("parentId") or store.tree.root.id)
+    parent = store.get(params.get("parentId") or store.tree.active_page().id)
     if not parent:
         raise CommandError(-32602, "父节点不存在")
 

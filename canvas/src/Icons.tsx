@@ -83,3 +83,15 @@ export function IconLog({ size = 13 }: IconProps) {
 export function IconClose({ size = 12 }: IconProps) {
   return <svg {...base(size)}><path d="M4 4l8 8M12 4l-8 8" /></svg>;
 }
+export function IconStop({ size = 13 }: IconProps) {
+  return <svg {...base(size)}><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor" stroke="none" /></svg>;
+}
+export function IconRetry({ size = 13 }: IconProps) {
+  return <svg {...base(size)}><path d="M12.8 5.8A5.3 5.3 0 1 0 13 9" /><path d="M9.8 5.6h3.3V2.3" /></svg>;
+}
+export function IconCheck({ size = 13 }: IconProps) {
+  return <svg {...base(size)}><path d="m3.2 8.2 3 3 6.6-6.6" /></svg>;
+}
+export function IconRevert({ size = 13 }: IconProps) {
+  return <svg {...base(size)}><path d="M3.2 7.2h6.3a3.4 3.4 0 0 1 0 6.8H6" /><path d="M5.8 4.2 2.9 7.1l2.9 2.9" /></svg>;
+}
