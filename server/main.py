@@ -346,6 +346,7 @@ class TurnCoordinator:
             summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
             self.evidence["audit"] = {
                 "version": version,
+                "source": result.get("source", "browser"),
                 "status": result.get("status"),
                 "errors": int(summary.get("errors") or 0),
                 "codes": [
@@ -361,6 +362,7 @@ class TurnCoordinator:
                 "breakpointId": result.get("breakpointId"),
                 "stale": result.get("stale") is True,
                 "nodeCount": len(result.get("nodes") or {}),
+                "source": result.get("source", "browser"),
             }
         elif method == "canvas.screenshot":
             captured = (
@@ -374,6 +376,7 @@ class TurnCoordinator:
                 "captured": captured,
                 "nodeId": result.get("nodeId") if isinstance(result, dict) else None,
                 "error": result.get("error") if isinstance(result, dict) else None,
+                "source": result.get("source", "browser") if isinstance(result, dict) else "browser",
             })
 
     def record_rollback(self, version: int | None) -> None:
@@ -463,10 +466,10 @@ def _completion_gate(store: Store) -> dict[str, Any]:
 
     version = store.version
     failures: list[str] = []
-    # Browser evidence is only obtainable while a canvas client is attached.
-    # Headless runs still owe a clean deterministic audit, but must not be blamed
-    # for layout/screenshot evidence the environment cannot produce.
     browser_attached = bool(_canvas_sockets)
+    visual_evidence_required = browser_attached or bool(
+        getattr(store, "_headless_evidence_enabled", bool(getattr(store, "_agent_state_path", None)))
+    )
 
     audit = evidence.get("audit")
     if not isinstance(audit, dict):
@@ -482,11 +485,9 @@ def _completion_gate(store: Store) -> dict[str, Any]:
         failures.append(f"canvas.audit 仍有 {audit['errors']} 个 error ({codes}) — 必须修复后才能收尾。")
 
     layout = evidence.get("layout")
-    if not browser_attached:
-        pass
-    elif not isinstance(layout, dict):
+    if visual_evidence_required and not isinstance(layout, dict):
         failures.append("缺少 canvas.getLayout — 需要浏览器真实几何反馈确认没有溢出/错位。")
-    elif layout.get("stale") is True or layout.get("version") != version:
+    elif visual_evidence_required and isinstance(layout, dict) and (layout.get("stale") is True or layout.get("version") != version):
         failures.append(
             f"canvas.getLayout 数据不新鲜 (测量于 v{layout.get('version')}, 当前 v{version}) — 等渲染稳定后重新读取。"
         )
@@ -495,7 +496,7 @@ def _completion_gate(store: Store) -> dict[str, Any]:
         shot for shot in (evidence.get("screenshots") or [])
         if isinstance(shot, dict) and shot.get("version") == version and shot.get("captured")
     ]
-    if browser_attached and not screenshots:
+    if visual_evidence_required and not screenshots:
         failures.append("缺少当前版本的 canvas.screenshot — 收尾前必须自己看一眼渲染结果。")
 
     return {
@@ -505,6 +506,7 @@ def _completion_gate(store: Store) -> dict[str, Any]:
         "evidence": evidence,
         "version": version,
         "browserAttached": browser_attached,
+        "visualEvidenceRequired": visual_evidence_required,
     }
 
 
@@ -529,6 +531,8 @@ async def _finish_turn_with_gate(
     keep looping because a structured retry was injected into `messages`.
     """
     coordinator = _active_coordinator.get()
+    if coordinator is not None and coordinator.turn_id is not None:
+        await _ensure_headless_evidence(store)
     gate = _completion_gate(store)
     if not gate["passed"]:
         retries = coordinator.gate_retries if coordinator is not None else _GATE_RETRY_LIMIT
@@ -554,6 +558,13 @@ async def _finish_turn_with_gate(
             "audit": evidence.get("audit"),
             "layout": evidence.get("layout"),
             "screenshots": len(evidence.get("screenshots") or []),
+            "sources": sorted({
+                source
+                for item in [evidence.get("audit"), evidence.get("layout"), *(evidence.get("screenshots") or [])]
+                if isinstance(item, dict)
+                for source in [item.get("source")]
+                if source
+            }),
         },
         "gate": {
             "required": gate["required"],
@@ -566,7 +577,7 @@ async def _finish_turn_with_gate(
     text = final_text
     if not gate["passed"]:
         text = (
-            f"{final_text}\n\n⚠️ 完成门禁未通过,本回合需人工复核:\n"
+            f"{final_text}\n\n[完成门禁未通过] 本回合需人工复核:\n"
             + "\n".join(f"- {failure}" for failure in gate["failures"])
         )
     await _send_agent_event(
