@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from src.local_framer.components import list_components
+from src.local_framer.agent_state import AgentStateRepository
 from src.local_framer.models import NodeTree
 from src.local_framer.protocol import CommandError, execute, methods
 from src.local_framer.store import Store
@@ -40,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # LF_STATE=canvas/state.json 或 canvas/state.figma.json
 DEFAULT_STATE = ROOT / "canvas" / "state.empty.json"
 DEFAULT_PROJECT_STATE = ROOT / ".local-framer" / "project.json"
+DEFAULT_AGENT_STATE = ROOT / ".local-framer" / "agent-session.json"
 
 
 def load_env(path: str | Path = ".env") -> None:
@@ -238,8 +240,9 @@ class TurnCoordinator:
     而是立即收到结构化 busy 响应,由用户决定等待或停止当前回合。
     """
 
-    def __init__(self) -> None:
-        self._seq = 0
+    def __init__(self, repository: AgentStateRepository) -> None:
+        self.repository = repository
+        self._seq = repository.turn_sequence
         self.turn_id: str | None = None
         self.state: str | None = None
         self.plan_requested = False
@@ -254,11 +257,17 @@ class TurnCoordinator:
     def busy(self) -> bool:
         return self.turn_id is not None
 
-    def begin(self, store: Store) -> str:
+    def begin(
+        self,
+        store: Store,
+        *,
+        prompt: str = "",
+        image_count: int = 0,
+    ) -> str:
         if self.turn_id is not None:
             raise RuntimeError("a turn is already active for this project")
-        self._seq += 1
-        self.turn_id = f"turn-{self._seq}"
+        self.turn_id = self.repository.next_turn_id()
+        self._seq = self.repository.turn_sequence
         self.state = "preparing"
         self.plan_requested = False
         self.plan_approved = False
@@ -276,6 +285,14 @@ class TurnCoordinator:
             "baselineHash": hashlib.sha256(baseline_json.encode("utf-8")).hexdigest(),
             "operations": [],
         }
+        self.repository.begin_turn(
+            self.turn_id,
+            prompt=prompt,
+            image_count=image_count,
+            baseline_version=store.version,
+            baseline_hash=self.journal["baselineHash"],
+            baseline=baseline,
+        )
         return self.turn_id
 
     def finish(self) -> None:
@@ -311,6 +328,7 @@ class TurnCoordinator:
             "version": final_version,
         }
         self.journal["operations"].append(entry)
+        self.repository.record_operation(self.turn_id, entry)
         self.expected_version = final_version
         self.evidence["mutated"] = True
         self.evidence["lastMutationVersion"] = final_version
@@ -359,6 +377,10 @@ class TurnCoordinator:
         if self.journal is not None:
             self.journal["rollbackVersion"] = version
 
+    def append_assistant_message(self, text: str) -> None:
+        if self.turn_id and text:
+            self.repository.append_message("assistant", text, turn_id=self.turn_id)
+
 
 def _empty_evidence() -> dict[str, Any]:
     return {
@@ -402,7 +424,8 @@ def _turn_coordinator(store: Store) -> TurnCoordinator:
     """Coordinator is project-scoped state, so it lives with the project store."""
     coordinator = getattr(store, "_turn_coordinator", None)
     if coordinator is None:
-        coordinator = TurnCoordinator()
+        state_path = getattr(store, "_agent_state_path", None)
+        coordinator = TurnCoordinator(AgentStateRepository(state_path))
         store._turn_coordinator = coordinator
     return coordinator
 
@@ -552,6 +575,8 @@ async def _finish_turn_with_gate(
         reviewRequired=not gate["passed"],
         review=review,
     )
+    if coordinator is not None:
+        coordinator.append_assistant_message(text)
     return True
 
 
@@ -563,6 +588,7 @@ async def _transition_turn(ws: WebSocket, state: str, **data: Any) -> None:
     coordinator.state = state
     if coordinator.journal is not None:
         coordinator.journal["state"] = state
+    coordinator.repository.transition(coordinator.turn_id, state, data)
     await _send_agent_event(
         ws, "turn.state", turnId=coordinator.turn_id, state=state, **data
     )
@@ -724,6 +750,20 @@ def get_store() -> Store:
             persist_path = os.environ.get("LF_PROJECT_STATE", str(DEFAULT_PROJECT_STATE))
         data = json.loads(path.read_text(encoding="utf-8"))
         _store = Store(data, persist_path=persist_path)
+        agent_state_path = os.environ.get("LF_AGENT_STATE")
+        if not agent_state_path:
+            if persist_path:
+                project_path = Path(persist_path)
+                agent_state_path = str(project_path.with_name("agent-session.json"))
+            elif not configured_state:
+                agent_state_path = str(DEFAULT_AGENT_STATE)
+        _store._agent_state_path = agent_state_path
+        coordinator = _turn_coordinator(_store)
+        pending = coordinator.repository.pending_recovery()
+        if pending is not None:
+            recovery_turn_id, baseline = pending
+            version = _store.restore_snapshot(baseline)
+            coordinator.repository.complete_recovery(recovery_turn_id, version)
     return _store
 
 
@@ -837,6 +877,19 @@ async def protocol():
     return json.loads(schema_path.read_text(encoding="utf-8"))
 
 
+@app.get("/api/agent/session")
+async def agent_session():
+    store = get_store()
+    coordinator = _turn_coordinator(store)
+    return {
+        "session": coordinator.repository.snapshot()["session"],
+        "activeTurn": {
+            "turnId": coordinator.turn_id,
+            "state": coordinator.state,
+        } if coordinator.busy else None,
+    }
+
+
 class CommandBody(BaseModel):
     method: str
     params: dict[str, Any] = {}
@@ -878,6 +931,23 @@ async def _send_canvas(ws: WebSocket, payload: str) -> None:
 
 async def _send_agent_event(ws: WebSocket, event: str, **data: Any) -> None:
     """Send an agent event without allowing a slow client to stall generation."""
+    coordinator = _active_coordinator.get()
+    if (
+        coordinator is not None
+        and coordinator.turn_id is not None
+        and event in {
+            "agent.tool", "agent.toolError", "agent.askUser", "agent.done",
+            "agent.error", "canvas.plan_request",
+        }
+    ):
+        coordinator.repository.record_event(coordinator.turn_id, event, data)
+        if event == "agent.done" and coordinator.state != "review_ready":
+            coordinator.state = "review_ready"
+            coordinator.repository.transition(
+                coordinator.turn_id,
+                "review_ready",
+                {"version": data.get("version")},
+            )
     payload = json.dumps({"event": event, **data}, ensure_ascii=False)
     try:
         await asyncio.wait_for(ws.send_text(payload), timeout=_WS_SEND_TIMEOUT)
@@ -921,6 +991,9 @@ async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
             if decision == "accept":
                 if coordinator is not None:
                     coordinator.plan_approved = True
+                    coordinator.repository.record_event(
+                        coordinator.turn_id, "plan.decision", {"decision": "accept"}
+                    )
                     if coordinator.journal is not None:
                         coordinator.journal["planDecision"] = "accept"
                 await _transition_turn(ws, "executing")
@@ -928,6 +1001,12 @@ async def _receive_plan_decision(ws: WebSocket, plan: dict) -> None:
             if decision == "reject":
                 if coordinator is not None and coordinator.journal is not None:
                     coordinator.journal["planDecision"] = "reject"
+                    coordinator.repository.record_event(
+                        coordinator.turn_id, "plan.decision", {
+                            "decision": "reject",
+                            "reason": str(reply.get("reason") or ""),
+                        }
+                    )
                 raise _PlanRejected(str(reply.get("reason") or "用户拒绝了方案"))
     finally:
         if budget is not None:
@@ -982,7 +1061,13 @@ async def _receive_agent_answer(ws: WebSocket) -> str:
             except (json.JSONDecodeError, TypeError):
                 continue
             if isinstance(reply, dict) and reply.get("type") == "answer":
-                return str(reply.get("text", ""))
+                answer = str(reply.get("text", ""))
+                coordinator = _active_coordinator.get()
+                if coordinator is not None and coordinator.turn_id is not None:
+                    coordinator.repository.record_event(
+                        coordinator.turn_id, "agent.answer", {"text": answer}
+                    )
+                return answer
     finally:
         if budget is not None:
             budget.resume()
@@ -1253,7 +1338,17 @@ async def ws_canvas(ws: WebSocket):
 async def ws_agent(ws: WebSocket):
     await ws.accept()
     store = get_store()
+    coordinator = _turn_coordinator(store)
     try:
+        await _send_agent_event(
+            ws,
+            "agent.session",
+            session=coordinator.repository.snapshot()["session"],
+            activeTurn={
+                "turnId": coordinator.turn_id,
+                "state": coordinator.state,
+            } if coordinator.busy else None,
+        )
         while True:
             msg = json.loads(await ws.receive_text())
             if msg.get("type") != "prompt":
@@ -1727,7 +1822,11 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
         )
         return
 
-    turn_id = coordinator.begin(store)
+    turn_id = coordinator.begin(
+        store,
+        prompt=user_text,
+        image_count=len(images or []),
+    )
     coordinator_token = _active_coordinator.set(coordinator)
     budget = _AgentTurnBudget(_AGENT_TURN_TIMEOUT)
     budget_token = _agent_turn_budget.set(budget)
@@ -1747,9 +1846,17 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
         await _transition_turn(ws, "preparing", version=store.version)
         await _transition_turn(ws, "executing")
         await _run_agent_turn_inner(store, ws, user_text, images or [])
-        turn_ok = True
+        if coordinator.state == "review_ready":
+            turn_ok = True
+        else:
+            await _transition_turn(ws, "failed", version=store.version)
     except AgentClientDisconnected:
-        await recover_failed_turn()
+        version = await recover_failed_turn()
+        coordinator.repository.transition(
+            turn_id,
+            "rolled_back" if version is not None else "failed",
+            {"version": store.version},
+        )
         raise
     except _PlanRejected as exc:
         try:
@@ -1775,6 +1882,9 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             ws,
             "rolled_back" if rolled_back is not None else "failed",
             version=store.version,
+        )
+        coordinator.repository.record_error(
+            turn_id, f"本轮生成超过 {_AGENT_TURN_TIMEOUT:g} 秒。"
         )
         try:
             await _send_agent_event(
@@ -1802,6 +1912,7 @@ async def run_agent_turn(store: Store, ws: WebSocket, user_text: str, images: li
             "rolled_back" if rolled_back is not None else "failed",
             version=store.version,
         )
+        coordinator.repository.record_error(turn_id, str(e))
         try:
             prefix = "" if isinstance(e, AgentTimeoutError) else f"agent 调用失败: {type(e).__name__}: "
             await _send_agent_event(
@@ -1901,6 +2012,9 @@ async def _run_agent_turn_openai(store: Store, ws: WebSocket, user_text: str, im
 
     messages: list[dict] = [
         {"role": "system", "content": system_prompt},
+        *_turn_coordinator(store).repository.conversation_context(
+            exclude_turn_id=_active_turn_id()
+        ),
         _openai_user_message(user_text, images),
     ]
 
@@ -2142,6 +2256,9 @@ async def _run_agent_turn_anthropic(store: Store, ws: WebSocket, user_text: str,
     )
     model = os.environ.get("LF_MODEL", "claude-opus-5")
     messages: list[dict] = [
+        *_turn_coordinator(store).repository.conversation_context(
+            exclude_turn_id=_active_turn_id()
+        ),
         _anthropic_user_message(user_text, images),
     ]
 

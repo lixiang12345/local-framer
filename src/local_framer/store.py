@@ -189,6 +189,19 @@ class Store:
         self._emit("tree.changed")
         return self._rev
 
+    def restore_snapshot(self, snapshot: dict) -> int:
+        """Restore a durable turn baseline while keeping versions monotonic."""
+        tree = NodeTree.model_validate(snapshot)
+        self._push_undo(self._tree.to_dict())
+        self._redo.clear()
+        self._rev += 1
+        tree.version = self._rev
+        self._persist_tree(tree)
+        self._tree = tree
+        self._turn_baseline = None
+        self._emit("tree.changed")
+        return self._rev
+
     # ------------------------------------------------------------ 事件
 
     def on_change(self, listener: Callable[[str], None]) -> None:
